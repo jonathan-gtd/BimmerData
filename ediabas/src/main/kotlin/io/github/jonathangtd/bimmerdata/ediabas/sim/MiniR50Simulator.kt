@@ -67,6 +67,13 @@ class MiniR50Simulator {
         put(12, ByteArray(22) { (0x10 + it).toByte() })
     }
 
+    /** Tests: the next N coding block reads answer with a changed first byte, never twice the same (line glitches). */
+    @Volatile var corruptCodingReads: Int = 0
+    private var glitches = 0
+
+    /** Tests: coding block writes answer OK but change nothing. */
+    @Volatile var ignoreCodingWrites: Boolean = false
+
     /** KOMBIR50 identification after `A0`. */
     var kombiIdent: ByteArray = record(0x06, 0x93, 0x12, 0x34, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A)
 
@@ -143,9 +150,20 @@ class MiniR50Simulator {
                 null
             }
             0x0B -> data.firstOrNull()?.let { statusRecords[it.toInt() and 0xFF] }
-            0x08 -> data.firstOrNull()?.let { block -> codingBlocks[block.toInt() and 0xFF]?.let { byteArrayOf(block) + it } }
+            0x08 -> data.firstOrNull()?.let { block ->
+                codingBlocks[block.toInt() and 0xFF]?.let { content ->
+                    val sent = if (corruptCodingReads > 0 && content.isNotEmpty()) {
+                        corruptCodingReads--
+                        glitches++
+                        content.copyOf().also { it[0] = (it[0].toInt() xor (glitches % 255 + 1)).toByte() }
+                    } else {
+                        content
+                    }
+                    byteArrayOf(block) + sent
+                }
+            }
             0x09 -> if (data.size >= 2) {
-                codingBlocks[data[0].toInt() and 0xFF] = data.copyOfRange(1, data.size)
+                if (!ignoreCodingWrites) codingBlocks[data[0].toInt() and 0xFF] = data.copyOfRange(1, data.size)
                 ByteArray(0)
             } else {
                 null

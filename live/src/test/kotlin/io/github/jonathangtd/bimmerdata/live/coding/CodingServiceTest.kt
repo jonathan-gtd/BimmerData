@@ -12,26 +12,31 @@ import io.github.jonathangtd.bimmerdata.live.CableExecutor
 import io.github.jonathangtd.bimmerdata.live.LiveTestData
 import io.github.jonathangtd.bimmerdata.live.vehicle.UserConfirmation
 import kotlinx.coroutines.runBlocking
-import java.io.File
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import java.io.File
 
 /**
- * Coding read and write of the MINI R50 instrument cluster (KOMBIR50, DS2) and engine (EMS2K) with
- * the real SGBDs and NCS data, against [MiniR50Simulator]: what goes on the K-line, the SafetyGuard,
- * the read back. Needs KOMBIR50.PRG / EMS2K.PRG (BIMMERDATA_ECU_DIR) and the R50 NCS data
- * (BIMMERDATA_NCS_DIR).
+ * Coding read and write of the MINI R50 instrument cluster (KOMBIR50 / KOMBI50F, DS2) and engine
+ * (EMS2K) with the real SGBDs and NCS data, against [MiniR50Simulator]: one cable operation per
+ * read or write, the SafetyGuard, double reads, read back, line glitches and ignored writes.
+ * Needs the R50 SGBDs (BIMMERDATA_ECU_DIR) and the R50 NCS data (BIMMERDATA_NCS_DIR).
  */
 class CodingServiceTest {
 
-    /** The whole cable for one test: every operation runs at once on this thread. */
+    /** The whole cable for one test: every operation runs at once on this thread, and is counted. */
     private class DirectCable(val ediabas: EdiabasNet, val iface: EdInterfaceBase) : CableExecutor {
-        override suspend fun <T> exclusive(reason: String, block: (CableAccess) -> T): T = block(CableAccess(ediabas, iface) { false })
+        val operations = ArrayList<String>()
+        override suspend fun <T> exclusive(reason: String, block: (CableAccess) -> T): T {
+            operations += reason
+            return block(CableAccess(ediabas, iface) { false })
+        }
     }
 
     private class Setup(val sim: MiniR50Simulator, val iface: EdInterfaceObd, val cable: DirectCable, val chassis: NcsChassis, val ecu: CodableEcu, val sgbd: String)
@@ -53,85 +58,115 @@ class CodingServiceTest {
         return Setup(sim, iface, DirectCable(ed, iface), chassis!!, codable, sgbd!!)
     }
 
-    private fun fillKombi(sim: MiniR50Simulator, module: CodingModule) {
+    private fun Setup.module(): CodingModule = chassis.module(ecu, ecu.indexes.last())!!
+
+    private fun Setup.fill(module: CodingModule) {
         sim.codingBlocks.clear()
         module.blocks.forEach { b -> sim.codingBlocks[b.number!!.toInt()] = ByteArray(b.length) { i -> (0x11 * (i + 1) + b.number!!.toInt()).toByte() } }
     }
 
+    /** A change of one on/off parameter of a coding block. */
+    private fun Setup.planOne(module: CodingModule, read: CodingRead): Pair<CodingPlan, Int> {
+        val i = module.parameters.indexOfFirst { p -> p is CodingParameter.Choice && module.blocks[p.location.block].kind == BlockKind.Coding && p.options.size == 2 && (module.decode(p, read.blocks) as CodingModule.Value.Chosen).option != null }
+        val p = module.parameters[i] as CodingParameter.Choice
+        val now = (module.decode(p, read.blocks) as CodingModule.Value.Chosen).option
+        val other = p.options.first { it !== now }
+        return CodingPlan.of(module, read.blocks, module.encode(read.blocks, p, other.data)) to other.pswId
+    }
+
+    private fun Setup.index(): Int = runBlocking { CodingService(cable).identify(sgbd).codingIndex!! }
+
     @Test
-    fun `instrument cluster - read, change one parameter, write, read back`() = runBlocking {
+    fun `instrument cluster - read and write are each one cable operation`() = runBlocking {
         val s = setup("KMB")
         val service = CodingService(s.cable)
-        val ident = service.identify(s.sgbd)
-        println("IDENT: index=${ident.codingIndex} ${ident.error ?: ""}")
-        assertNotNull(ident.codingIndex, ident.values.toString())
-        val ecu = s.ecu
-        // the simulator's index has no data file: use the newest one (the jobs do not depend on it)
-        val index = ident.codingIndex!!.takeIf { it in ecu.indexes } ?: ecu.indexes.last()
-        val module = s.chassis.module(ecu, index)!!
-        fillKombi(s.sim, module)
-        val read = service.read(s.sgbd, module)
+        val module = s.module()
+        s.fill(module)
+        s.cable.operations.clear()
+        val r = service.identifyAndRead(s.sgbd) { module }
+        assertEquals(1, s.cable.operations.size, "IDENT and every block in one operation: ${s.cable.operations}")
+        val read = r.read!!
         assertTrue(read.complete, read.errors.toString())
         module.blocks.forEach { b -> assertArrayEquals(s.sim.codingBlocks[b.number!!.toInt()], read.blocks[b.key], b.name) }
 
-        // one on/off parameter of a coding block: flip it
-        val words = s.chassis.keywords()
-        val values = module.decode(read.blocks)
-        val target = values.filterIsInstance<CodingModule.Value.Chosen>().first { v ->
-            module.blocks[v.parameter.location.block].kind == BlockKind.Coding && v.option != null && v.parameter.options.size == 2
-        }
-        val other = target.parameter.options.first { it !== target.option }
-        println("change ${words.function(target.parameter.fswId)}: ${target.option?.let { words.value(it.pswId) }} -> ${words.value(other.pswId)}")
-        val after = module.encode(read.blocks, target.parameter, other.data)
-        val plan = CodingPlan.of(module, read.blocks, after)
-        assertEquals(1, plan.changes.size)
+        val (plan, newPsw) = s.planOne(module, read)
         val block = plan.changes.single().block
-
         // without the coding permission, the interface refuses the write job (Tool32 path)
-        val tool32 = runCatching { s.cable.exclusive("t") { a -> a.executeJob(s.sgbd, "C_C_AUFTRAG", CodingBuffer.build(module, block, after[block.key])) } }
+        val tool32 = runCatching { s.cable.exclusive("t") { a -> a.executeJob(s.sgbd, "C_C_AUFTRAG", CodingBuffer.build(module, block, plan.changes.single().after)) } }
         assertTrue(tool32.isFailure, "C_C_AUFTRAG must be blocked outside the coding service")
         assertArrayEquals(read.blocks[block.key], s.sim.codingBlocks[block.number!!.toInt()], "nothing written")
         assertFalse(s.iface.safetyGuard.codingWrite)
 
-        val result = service.write(s.sgbd, plan, UserConfirmation("coding"), ident.codingIndex!!)
-        assertEquals(1, result.size)
-        assertTrue(result.single().ok, result.single().message)
-        assertArrayEquals(after[block.key], s.sim.codingBlocks[block.number!!.toInt()])
+        s.cable.operations.clear()
+        val report = service.write(s.sgbd, plan, UserConfirmation("coding"), r.identity.codingIndex!!)
+        assertEquals(1, s.cable.operations.size, "checks, write, read back and the final read in one operation")
+        assertTrue(report.ok, report.toString())
+        assertArrayEquals(plan.changes.single().after, s.sim.codingBlocks[block.number!!.toInt()])
         assertFalse(s.iface.safetyGuard.codingWrite, "permission dropped after the job")
-        val again = module.decode(service.read(s.sgbd, module).blocks)
-        assertEquals(other.pswId, (again[values.indexOf(target)] as CodingModule.Value.Chosen).option?.pswId)
+        assertTrue(report.after!!.complete)
+        val values = module.decode(report.after!!.blocks)
+        assertTrue(values.any { (it as? CodingModule.Value.Chosen)?.option?.pswId == newPsw })
+        // only the changed block is written: one 09 telegram
+        assertTrue(module.blocks.all { b -> b == block || s.sim.codingBlocks[b.number!!.toInt()]!!.contentEquals(read.blocks[b.key]) })
     }
 
     @Test
-    fun `instrument cluster - the data must not have changed since it was read`() = runBlocking {
+    fun `a line glitch is caught by the double read`() = runBlocking {
+        val s = setup("KMB")
+        val module = s.module()
+        s.fill(module)
+        s.sim.corruptCodingReads = 1
+        val read = CodingService(s.cable).read(s.sgbd, module)
+        assertTrue(read.complete, read.errors.toString())
+        module.blocks.forEach { b -> assertArrayEquals(s.sim.codingBlocks[b.number!!.toInt()], read.blocks[b.key], b.name) }
+
+        s.sim.corruptCodingReads = 1000
+        val bad = CodingService(s.cable).read(s.sgbd, module)
+        assertFalse(bad.complete, "always different answers: not read")
+    }
+
+    @Test
+    fun `nothing is written when the data changed, or the coding index`() = runBlocking {
         val s = setup("KMB")
         val service = CodingService(s.cable)
-        val index = service.identify(s.sgbd).codingIndex!!
-        val ecu = s.ecu
-        val module = s.chassis.module(ecu, ecu.indexes.last())!!
-        fillKombi(s.sim, module)
+        val module = s.module()
+        s.fill(module)
+        val index = s.index()
         val read = service.read(s.sgbd, module)
-        val p = module.parameters.filterIsInstance<CodingParameter.Choice>().first { module.blocks[it.location.block].kind == BlockKind.Coding && it.options.size == 2 }
-        val current = (module.decode(p, read.blocks) as CodingModule.Value.Chosen).unpacked
-        val newValue = p.options.map { it.data }.first { !it.contentEquals(current) }
-        val plan = CodingPlan.of(module, read.blocks, module.encode(read.blocks, p, newValue))
-        val blockNr = plan.changes.single().block.number!!.toInt()
-        s.sim.codingBlocks[blockNr] = s.sim.codingBlocks[blockNr]!!.copyOf().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }
-        val before = s.sim.codingBlocks[blockNr]!!.copyOf()
-        val result = service.write(s.sgbd, plan, UserConfirmation("coding"), index)
-        assertFalse(result.single().ok)
-        assertArrayEquals(before, s.sim.codingBlocks[blockNr], "nothing written")
+        val (plan, _) = s.planOne(module, read)
+        val nr = plan.changes.single().block.number!!.toInt()
+        s.sim.codingBlocks[nr] = s.sim.codingBlocks[nr]!!.copyOf().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }
+        val before = s.sim.codingBlocks[nr]!!.copyOf()
+        val report = service.write(s.sgbd, plan, UserConfirmation("coding"), index)
+        assertNotNull(report.refused)
+        assertTrue(report.blocks.isEmpty())
+        assertArrayEquals(before, s.sim.codingBlocks[nr], "nothing written")
 
-        // a wrong coding index stops before anything
-        assertTrue(runCatching { service.write(s.sgbd, plan, UserConfirmation("coding"), index + 1) }.exceptionOrNull() is CodingRefused)
+        val wrongIndex = service.write(s.sgbd, plan, UserConfirmation("coding"), index + 1)
+        assertTrue(wrongIndex.refused!!.contains("coding index"), wrongIndex.refused)
+    }
+
+    @Test
+    fun `a write the ECU ignores is tried twice, then reported`() = runBlocking {
+        val s = setup("KMB")
+        val service = CodingService(s.cable)
+        val module = s.module()
+        s.fill(module)
+        val read = service.read(s.sgbd, module)
+        val (plan, _) = s.planOne(module, read)
+        s.sim.ignoreCodingWrites = true
+        val report = service.write(s.sgbd, plan, UserConfirmation("coding"), s.index())
+        assertNull(report.refused)
+        assertFalse(report.ok)
+        assertTrue(report.blocks.single().message.contains("kept its data"), report.blocks.single().message)
+        assertArrayEquals(read.blocks[plan.changes.single().block.key], report.after!!.blocks[plan.changes.single().block.key], "the final read shows the ECU as it is")
     }
 
     @Test
     fun `engine - configuration bytes`() = runBlocking {
         val s = setup("EMS")
         val service = CodingService(s.cable)
-        val ecu = s.ecu
-        val module = s.chassis.module(ecu, ecu.indexes.last())!!
+        val module = s.module()
         val block = module.blocks.single()
         println("${module.fileName}: block ${block.name} ${block.number} ${block.length} bytes, ${module.order}")
         val read = service.read(s.sgbd, module)

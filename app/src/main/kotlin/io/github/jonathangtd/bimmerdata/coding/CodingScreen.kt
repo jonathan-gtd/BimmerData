@@ -3,6 +3,7 @@
  */
 package io.github.jonathangtd.bimmerdata.coding
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -41,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -101,11 +104,19 @@ class CodingActions(
 fun CodingScreen(vm: CodingViewModel = viewModel(), initialSgbd: String? = null, onBack: (() -> Unit)? = null) {
     val state by vm.state.collectAsStateWithLifecycle()
     LaunchedEffect(initialSgbd) { vm.preselect(initialSgbd) }
+    // while writing: the screen stays on and cannot be left (the write goes on anyway)
+    val writing = state.phase == CodingPhase.Writing
+    BackHandler(enabled = writing) {}
+    val view = LocalView.current
+    DisposableEffect(writing) {
+        view.keepScreenOn = writing
+        onDispose { view.keepScreenOn = false }
+    }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) vm.importFolder(uri) }
     CodingContent(
         state,
         CodingActions(
-            onBack = onBack, onImport = { pick.launch(null) }, onCancelImport = vm::cancelImport, onChassis = vm::selectChassis,
+            onBack = onBack?.takeIf { !writing }, onImport = { pick.launch(null) }, onCancelImport = vm::cancelImport, onChassis = vm::selectChassis,
             onEcu = vm::selectEcu, onRead = vm::read, onCancel = vm::cancel, onEdit = vm::setEdit, onClearEdits = vm::clearEdits,
             plan = vm::plan, restorePlan = vm::restorePlan, onWrite = vm::write, onCompare = vm::compare,
             onDeleteBackup = vm::deleteBackup, onDismissMessage = vm::dismissMessage,
@@ -150,9 +161,9 @@ fun CodingContent(state: CodingUiState, actions: CodingActions, initialFilter: S
             return@LazyColumn
         }
         item(key = "actions") { EcuActions(state, actions, onWrite = { confirm = actions.plan().fold({ it to null }, { null to (it.message ?: it.javaClass.simpleName) }) }) }
-        state.writeResult?.let { r ->
+        state.writeResult?.takeIf { it.refused == null }?.let { r ->
             item(key = "result") {
-                val failed = r.firstOrNull { !it.ok }
+                val failed = r.blocks.firstOrNull { !it.ok }
                 if (failed == null) Banner(stringResource(R.string.coding_result_ok), Cockpit.Accent, null)
                 else Banner(stringResource(R.string.coding_result_failed, "${failed.block.name}: ${failed.message}"), Cockpit.Danger, null)
             }

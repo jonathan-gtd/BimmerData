@@ -11,7 +11,6 @@ import io.github.jonathangtd.bimmerdata.files.EcuImporter
 import io.github.jonathangtd.bimmerdata.live.CableExecutor
 import io.github.jonathangtd.bimmerdata.live.CableUnavailableException
 import io.github.jonathangtd.bimmerdata.live.LiveRepository
-import io.github.jonathangtd.bimmerdata.live.coding.BlockWrite
 import io.github.jonathangtd.bimmerdata.live.coding.CodableEcu
 import io.github.jonathangtd.bimmerdata.live.coding.CodingIdentity
 import io.github.jonathangtd.bimmerdata.live.coding.CodingModule
@@ -19,6 +18,7 @@ import io.github.jonathangtd.bimmerdata.live.coding.CodingPlan
 import io.github.jonathangtd.bimmerdata.live.coding.CodingRead
 import io.github.jonathangtd.bimmerdata.live.coding.CodingRefused
 import io.github.jonathangtd.bimmerdata.live.coding.CodingService
+import io.github.jonathangtd.bimmerdata.live.coding.WriteReport
 import io.github.jonathangtd.bimmerdata.live.coding.NcsChassis
 import io.github.jonathangtd.bimmerdata.live.coding.NcsData
 import io.github.jonathangtd.bimmerdata.live.coding.NcsKeywords
@@ -73,7 +73,7 @@ data class CodingUiState(
     val backups: List<CodingBackup> = emptyList(),
     /** Backup compared with the data read, null: none. */
     val compare: CodingBackup? = null,
-    val writeResult: List<BlockWrite>? = null,
+    val writeResult: WriteReport? = null,
     val message: String? = null,
 ) {
     val selectedRow: CodingEcuRow? get() = ecus.firstOrNull { it.ecu.dataName == selected }
@@ -105,7 +105,18 @@ class CodingViewModel(application: Application) : AndroidViewModel(application) 
     private var preselectSgbd: String? = null
 
     init {
-        reload()
+        viewModelScope.launch {
+            // NCS data pushed to the app's folder (adb push): imported once, again when it changes
+            try {
+                val n = importer.importDeviceFolderIfNew { p -> _state.update { it.copy(import = CodingImportUi(p.filesDone, p.filesTotal, p.current)) } }
+                if (n != null) _state.update { it.copy(message = "$n NCS files imported from ${NcsImporter.DEVICE_FOLDER}") }
+            } catch (e: Exception) {
+                _state.update { it.copy(message = "${NcsImporter.DEVICE_FOLDER}: ${e.message ?: e.javaClass.simpleName}") }
+            } finally {
+                _state.update { it.copy(import = null) }
+            }
+            reload()
+        }
     }
 
     /** Opens the screen on the codable ECU that runs on [sgbd] (from an ECU's detail). */
@@ -216,26 +227,23 @@ class CodingViewModel(application: Application) : AndroidViewModel(application) 
         if (runJob?.isActive == true) return
         runJob = viewModelScope.launch {
             try {
-                _state.update { it.copy(phase = CodingPhase.Identifying, message = null, writeResult = null) }
-                val ident = service.identify(sgbd)
-                _state.update { it.copy(identity = ident) }
-                val index = ident.codingIndex ?: run {
-                    _state.update { it.copy(phase = CodingPhase.Idle, message = "No coding index: ${ident.error ?: "IDENT gave no ID_COD_INDEX"}") }
-                    return@launch
+                _state.update { it.copy(phase = CodingPhase.Reading, message = null, writeResult = null, identity = null, module = null, read = null, edits = emptyMap()) }
+                // IDENT and every block in one operation on the cable (the live reading waits)
+                val r = service.identifyAndRead(sgbd) { index -> c.module(row.ecu, index) }
+                val index = r.identity.codingIndex
+                val module = r.module
+                val read = r.read
+                when {
+                    r.problem != null -> _state.update { it.copy(phase = CodingPhase.Idle, identity = r.identity, message = r.problem) }
+                    module == null || read == null || index == null -> {
+                        val have = row.ecu.indexes.joinToString { "C%02X".format(it) }
+                        _state.update { it.copy(phase = CodingPhase.Idle, identity = r.identity, message = "Coding index %02X: no ${row.ecu.dataName}.C%02X in the NCS data (has $have). Import newer SP-Daten.".format(index ?: 0, index ?: 0)) }
+                    }
+                    else -> {
+                        saveBackup(row, sgbd, module, index, read.blocks, BackupReason.Read)
+                        _state.update { it.copy(phase = CodingPhase.Idle, identity = r.identity, module = module, read = read, edits = emptyMap()) }
+                    }
                 }
-                val module = withContext(Dispatchers.IO) { runCatching { c.module(row.ecu, index) } }
-                val m = module.getOrElse { e ->
-                    _state.update { it.copy(phase = CodingPhase.Idle, message = "${row.ecu.dataName}.C%02X: ${e.message}".format(index)) }
-                    return@launch
-                } ?: run {
-                    val have = row.ecu.indexes.joinToString { "C%02X".format(it) }
-                    _state.update { it.copy(phase = CodingPhase.Idle, message = "Coding index %02X: no ${row.ecu.dataName}.C%02X in the NCS data (has $have). Import newer SP-Daten.".format(index, index)) }
-                    return@launch
-                }
-                _state.update { it.copy(phase = CodingPhase.Reading, module = m) }
-                val read = service.read(sgbd, m)
-                saveBackup(row, sgbd, m, index, read.blocks, BackupReason.Read)
-                _state.update { it.copy(phase = CodingPhase.Idle, read = read, edits = emptyMap()) }
             } catch (e: CancellationException) {
                 _state.update { it.copy(phase = CodingPhase.Idle) }
                 throw e
@@ -314,15 +322,17 @@ class CodingViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 _state.update { it.copy(phase = CodingPhase.Writing, message = null, writeResult = null) }
                 saveBackup(row, sgbd, plan.module, index, read.blocks, BackupReason.BeforeWrite)
-                val result = service.write(sgbd, plan, UserConfirmation("coding ${row.ecu.dataName}"), index)
-                _state.update { it.copy(writeResult = result) }
-                _state.update { it.copy(phase = CodingPhase.Reading) }
-                val again = service.read(sgbd, plan.module)
-                saveBackup(row, sgbd, plan.module, index, again.blocks, BackupReason.AfterWrite)
-                _state.update { it.copy(phase = CodingPhase.Idle, read = again, edits = if (result.all { r -> r.ok }) emptyMap() else it.edits) }
-            } catch (e: CancellationException) {
-                _state.update { it.copy(phase = CodingPhase.Idle) }
-                throw e
+                // checks, write, read back and the final read: one operation that cannot be cancelled
+                val report = service.write(sgbd, plan, UserConfirmation("coding ${row.ecu.dataName}"), index)
+                report.after?.let { saveBackup(row, sgbd, plan.module, index, it.blocks, BackupReason.AfterWrite) }
+                _state.update {
+                    it.copy(
+                        phase = CodingPhase.Idle, writeResult = report,
+                        read = report.after ?: it.read,
+                        edits = if (report.ok) emptyMap() else it.edits,
+                        message = report.refused,
+                    )
+                }
             } catch (e: Exception) {
                 _state.update { it.copy(phase = CodingPhase.Idle, message = e.message ?: e.javaClass.simpleName) }
             }

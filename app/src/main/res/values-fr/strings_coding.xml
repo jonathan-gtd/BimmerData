@@ -18,7 +18,7 @@
     <string name="coding_read_again">Relire</string>
     <string name="coding_identifying">Identification…</string>
     <string name="coding_reading">Lecture…</string>
-    <string name="coding_writing">Écriture…</string>
+    <string name="coding_writing">Écriture… ne rien débrancher, garder le contact</string>
     <string name="coding_identity">Index de codage %1$s · %2$s · %3$s</string>
     <string name="coding_block_errors">Blocs non lus : %1$s</string>
     <string name="coding_tab_params">Paramètres</string>
@@ -37,7 +37,7 @@
     <string name="coding_number_invalid">Impossible pour ce paramètre</string>
     <string name="coding_ok">OK</string>
     <string name="coding_confirm_title">Écrire le codage de %1$s ?</string>
-    <string name="coding_confirm_text">Contact mis, moteur arrêté, batterie chargée, rien d\'autre branché sur la voiture. Les données lues à l\'instant sont d\'abord sauvegardées ; chaque bloc est relu avant et après l\'écriture.</string>
+    <string name="coding_confirm_text">Contact mis, moteur arrêté, batterie chargée, rien d\'autre branché sur la voiture. La lecture en direct s\'arrête pendant l\'écriture, qui ne peut pas être interrompue. Les données lues à l\'instant sont d\'abord sauvegardées ; chaque bloc est relu avant et après l\'écriture.</string>
     <string name="coding_confirm_blocks">Blocs écrits : %1$s</string>
     <string name="coding_restore_title">Restaurer la sauvegarde de %1$s ?</string>
     <string name="coding_restore_nothing">Le calculateur a déjà ce codage.</string>

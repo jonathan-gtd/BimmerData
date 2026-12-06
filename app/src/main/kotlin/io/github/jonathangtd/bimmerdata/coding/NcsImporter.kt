@@ -18,7 +18,8 @@ import java.io.IOException
  * Expert (one sub-folder per chassis group), the `daten` folder of an SP-Daten chassis, or a folder
  * holding several of them, picked with ACTION_OPEN_DOCUMENT_TREE. Only the files the coding uses
  * are taken ([NcsData.isNcsFile]: tables, `*.Cxx`, keyword tables, NcsDummy's `Translations.csv`),
- * keeping the sub-folders. A new import replaces the previous data once complete.
+ * keeping the sub-folders. A new import replaces the previous data once complete. The same from the
+ * app's folder on the phone ([deviceDir], filled with `adb push`), see [importDeviceFolderIfNew].
  */
 class NcsImporter(context: Context) {
     private val appContext = context.applicationContext
@@ -29,12 +30,39 @@ class NcsImporter(context: Context) {
 
     data class Progress(val filesDone: Int, val filesTotal: Int, val current: String)
 
-    private class Doc(val id: String, val path: String, val size: Long)
+    /** A file to copy: its path under the data folder and how to open it. */
+    private class Doc(val path: String, val size: Long, val open: () -> java.io.InputStream?)
+
+    /**
+     * The app's own folder on the shared storage, `Android/data/<package>/files/ncs-import/`: NCS
+     * data pushed there (`adb push`) is imported by the coding screen without the folder picker.
+     */
+    val deviceDir: File? = appContext.getExternalFilesDir(null)?.let { File(it, DEVICE_FOLDER) }
+
+    private val sourceFile = File(appContext.filesDir, "ncs.source")
 
     /** Runs on [Dispatchers.IO]; cancel the calling coroutine to abort. Returns the number of files copied. */
     suspend fun import(treeUri: Uri, onProgress: (Progress) -> Unit): Int = withContext(Dispatchers.IO) {
         val docs = ArrayList<Doc>()
         list(treeUri, DocumentsContract.getTreeDocumentId(treeUri), "", 0, docs)
+        copy(docs, onProgress).also { sourceFile.delete() }
+    }
+
+    /**
+     * Imports [deviceDir] when it holds NCS data that was not imported yet (or changed since):
+     * returns the number of files copied, null when there is nothing new.
+     */
+    suspend fun importDeviceFolderIfNew(onProgress: (Progress) -> Unit): Int? = withContext(Dispatchers.IO) {
+        val dir = deviceDir?.takeIf { it.isDirectory } ?: return@withContext null
+        val files = dir.walkTopDown().maxDepth(MaxDepth + 1).filter { it.isFile && NcsData.isNcsFile(it.name) }.toList()
+        if (files.isEmpty()) return@withContext null
+        val signature = "${files.size}/${files.sumOf { it.length() }}/${files.maxOf { it.lastModified() }}"
+        if (sourceFile.isFile && sourceFile.readText() == signature && ncsDir.isDirectory) return@withContext null
+        val docs = files.map { f -> Doc(f.relativeTo(dir).invariantSeparatorsPath, f.length()) { f.inputStream() } }
+        copy(docs, onProgress).also { sourceFile.writeText(signature) }
+    }
+
+    private suspend fun copy(docs: List<Doc>, onProgress: (Progress) -> Unit): Int = withContext(Dispatchers.IO) {
         if (docs.none { it.path.substringAfterLast('/').uppercase().endsWith("SGFAM.DAT") }) {
             throw IOException("No NCS Expert data in this folder (no <chassis>SGFAM.DAT): pick the DATEN folder of NCS Expert or the daten folder of an SP-Daten chassis")
         }
@@ -42,14 +70,13 @@ class NcsImporter(context: Context) {
         if (!tmpDir.mkdirs()) throw IOException("Cannot create $tmpDir")
         try {
             val buffer = ByteArray(64 * 1024)
-            val resolver = appContext.contentResolver
             var last = 0L
             docs.forEachIndexed { index, doc ->
                 ensureActive()
                 val target = File(tmpDir, doc.path)
                 target.parentFile?.mkdirs()
-                val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, doc.id)
-                (resolver.openInputStream(uri) ?: throw IOException("Cannot read ${doc.path}")).use { input ->
+                if (doc.path.split('/').any { safeName(it) == null }) throw IOException("Bad file name ${doc.path}")
+                (doc.open() ?: throw IOException("Cannot read ${doc.path}")).use { input ->
                     target.outputStream().use { output ->
                         while (true) {
                             val n = input.read(buffer)
@@ -99,7 +126,8 @@ class NcsImporter(context: Context) {
                 if (c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
                     dirs += id to name
                 } else if (NcsData.isNcsFile(name)) {
-                    out += Doc(id, prefix + name, if (c.isNull(3)) 0 else c.getLong(3))
+                    val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+                    out += Doc(prefix + name, if (c.isNull(3)) 0 else c.getLong(3)) { appContext.contentResolver.openInputStream(uri) }
                 }
             }
         } ?: throw IOException("Cannot list the selected folder")
@@ -107,6 +135,7 @@ class NcsImporter(context: Context) {
     }
 
     companion object {
+        const val DEVICE_FOLDER = "ncs-import"
         private const val MaxDepth = 3
 
         /** A plain file or folder name (no separator, no `..`), else null. */
