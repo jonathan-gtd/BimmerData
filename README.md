@@ -107,6 +107,16 @@ the K-line), checked against the MINI R50 instrument cluster and engine files in
    the bits of the parameters may change. Manufacturer and reserved data are never written.
 5. **Backups**: compare a backup with the ECU, or restore it (same coding data file only).
 
+Reliability: a coding read and a coding write are each one operation on the cable (the live
+reading stops for their whole duration); every block is read twice and both reads must agree; a
+write cannot be interrupted once started (the screen stays on, Back is disabled), is refused with
+the ignition off (K+DCAN), and after a failed write job the block is read to know what the ECU
+holds (written, unchanged: written once more, anything else: stop and restore the backup). The
+whole coding is read again after every write.
+
+Without the folder picker: `adb push <daten folder> /sdcard/Android/data/io.github.jonathangtd.bimmerdata/files/ncs-import/`,
+then open the Coding screen (imported once, again when the folder changes).
+
 Not done: coding from the vehicle order (FA, the "code to factory settings" of NCS Expert), ZCS,
 ECUs with free addressing (read only), and the D-CAN / UDS ECUs (E-Sys, PSdZData).
 
