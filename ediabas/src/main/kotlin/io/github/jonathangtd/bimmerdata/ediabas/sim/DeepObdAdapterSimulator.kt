@@ -16,9 +16,11 @@ import kotlin.concurrent.withLock
 /**
  * A Bluetooth adapter plugged into a simulated car, as the raw byte stream the phone sees
  * (what the RFCOMM socket gives). In [Kind.DeepObd] it behaves like the Deep OBD firmware:
- * internal `F1 F1` telegrams are answered by the adapter (echo + answer), everything else goes
- * to the K-line [car] (which echoes and lets the ECUs answer) when the CAN mode reaches the
- * K-line, or is only echoed when the adapter is set to D-CAN.
+ * internal `F1 F1` telegrams are answered by the adapter (echo + answer), adapter telegrams
+ * (`00 00|02 ...`: another K-line rate, parity, no echo) set the K-line up and send their payload
+ * without returning the echo, everything else goes to the K-line [car] at 115200 baud (which
+ * echoes and lets the ECUs answer) when the CAN mode reaches the K-line, or is only echoed when
+ * the adapter is set to D-CAN.
  */
 class DeepObdAdapterSimulator(
     val car: SimulatedKLine,
@@ -54,6 +56,15 @@ class DeepObdAdapterSimulator(
     /** Internal telegrams received, in order. */
     val internalRequests: MutableList<ByteArray> = java.util.Collections.synchronizedList(ArrayList())
 
+    /** Adapter telegrams received (whole, header and checksum included), in order. */
+    val adapterTelegrams: MutableList<ByteArray> = java.util.Collections.synchronizedList(ArrayList())
+
+    /** One telegram for the K-line and how to send it. */
+    private class Forward(val frame: ByteArray, val baudRate: Int, val parity: SerialPort.Parity, val noEcho: Boolean)
+
+    /** Echo bytes of no-echo adapter telegrams still to be swallowed from the K-line. */
+    private var dropEcho = 0
+
     override val name: String = "Simulated Deep OBD adapter"
 
     private val lock = ReentrantLock()
@@ -75,6 +86,7 @@ class DeepObdAdapterSimulator(
             open = false
             own.clear()
             pending.clear()
+            dropEcho = 0
         }
         car.close()
     }
@@ -93,18 +105,25 @@ class DeepObdAdapterSimulator(
                     pending.addAll(bytes.toList())
                     assemble()
                 }
-                for (frame in forward) {
+                for (f in forward) {
                     if (roundTripMs > 0) Thread.sleep(roundTripMs)
-                    car.write(frame)
+                    car.setParameters(f.baudRate, 8, f.parity, 1)
+                    if (f.noEcho) lock.withLock { dropEcho += f.frame.size }
+                    car.write(f.frame)
                 }
             }
         }
     }
 
     /** Complete telegrams to forward to the car; internal ones are answered here. */
-    private fun assemble(): List<ByteArray> {
-        val out = ArrayList<ByteArray>()
+    private fun assemble(): List<Forward> {
+        val out = ArrayList<Forward>()
         while (pending.size >= 4) {
+            if (pending[0].toInt() == 0 && (pending[1].toInt() == 0x00 || pending[1].toInt() == 0x02)) {
+                val f = adapterTelegram() ?: return out
+                if (f.isNotEmpty()) out += f
+                continue
+            }
             val head = ByteArray(minOf(pending.size, 6)) { pending[it] }
             val len = telLength(head) ?: return out
             if (pending.size < len) return out
@@ -115,12 +134,41 @@ class DeepObdAdapterSimulator(
                 frame.forEach { own.addLast(it) } // echo
                 answer(frame)?.forEach { own.addLast(it) }
             } else if (CanMode.fromCode(canMode)?.reachesKLine == true) {
-                out += frame
+                out += Forward(frame, 115200, SerialPort.Parity.None, noEcho = false)
             } else {
                 frame.forEach { own.addLast(it) } // D-CAN mode: echoed, nobody answers on CAN
             }
         }
         return out
+    }
+
+    /**
+     * An adapter telegram at the head of [pending] (firmware: header 0x00, type 0 or 2): null while
+     * incomplete, empty when dropped (bad checksum), else the K-line telegram to send.
+     */
+    private fun adapterTelegram(): List<Forward>? {
+        val type2 = pending[1].toInt() == 0x02
+        val lenAt = if (type2) 8 else 6
+        if (pending.size < lenAt + 2) return null
+        val dataLen = ((pending[lenAt].toInt() and 0xFF) shl 8) or (pending[lenAt + 1].toInt() and 0xFF)
+        val total = dataLen + if (type2) 11 else 9
+        if (pending.size < total) return null
+        val t = ByteArray(total) { pending[it] }
+        repeat(total) { pending.removeAt(0) }
+        adapterTelegrams += t
+        if (DeepObdProtocol.checksum(t, total - 1) != t[total - 1]) return emptyList()
+        val baud = (((t[2].toInt() and 0xFF) shl 8) or (t[3].toInt() and 0xFF)) * 2
+        val flags1 = t[4].toInt() and 0xFF
+        val parity = when (flags1 and 0x07) {
+            DeepObdProtocol.KLineF1ParityEven -> SerialPort.Parity.Even
+            DeepObdProtocol.KLineF1ParityOdd -> SerialPort.Parity.Odd
+            DeepObdProtocol.KLineF1ParityMark -> SerialPort.Parity.Mark
+            DeepObdProtocol.KLineF1ParitySpace -> SerialPort.Parity.Space
+            else -> SerialPort.Parity.None
+        }
+        val noEcho = (flags1 and DeepObdProtocol.KLineF1NoEcho) != 0
+        val data = t.copyOfRange(if (type2) 10 else 8, total - 1)
+        return listOf(Forward(data, if (baud == 0) 115200 else baud, parity, noEcho))
     }
 
     /** Total telegram length including checksum, null until enough header bytes are there. */
@@ -193,6 +241,13 @@ class DeepObdAdapterSimulator(
         if (kind != Kind.DeepObd) {
             Thread.sleep(minOf(timeoutMs.toLong(), 5L))
             return 0
+        }
+        // the firmware swallows the K-line echo of a no-echo adapter telegram
+        while (lock.withLock { dropEcho } > 0) {
+            val skip = ByteArray(lock.withLock { dropEcho })
+            val got = car.read(skip, 0, skip.size, timeoutMs)
+            if (got <= 0) return 0
+            lock.withLock { dropEcho -= got }
         }
         return car.read(buffer, offset, length, timeoutMs)
     }

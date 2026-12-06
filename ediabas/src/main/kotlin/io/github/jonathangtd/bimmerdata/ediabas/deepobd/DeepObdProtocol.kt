@@ -312,4 +312,98 @@ object DeepObdProtocol {
 
     /** EdBluetoothInterface ReadTimeoutOffsetLong: the adapter's answers wait at most this long. */
     const val DefaultTimeoutMs = 1000
+
+    // ---- adapter telegrams: K-line telegrams at other rates than 115200 (DS2, KWP2000*...) ----
+
+    /** KLINEF1_* of EdCustomAdapterCommon.cs */
+    const val KLineF1ParityNone = 0x00
+    const val KLineF1ParityEven = 0x01
+    const val KLineF1ParityOdd = 0x02
+    const val KLineF1ParityMark = 0x03
+    const val KLineF1ParitySpace = 0x04
+    const val KLineF1UseLLine = 0x08
+    const val KLineF1NoEcho = 0x20
+
+    /** KWP1281_TIMEOUT of EdCustomAdapterCommon.cs (telegram type 2 only, unused by DS2). */
+    const val Kwp1281Timeout = 60
+
+    /** Firmware from which adapter telegrams (other baud rates) are understood. */
+    const val AdapterTelegramVersion = 0x0003
+
+    /** Firmware from which the longer telegram type 2 (flags 2, KWP1281 timeout) is used. */
+    const val AdapterTelegramType2Version = 0x0008
+
+    /** Highest K-line rate of an adapter telegram (MaxBaudRate). */
+    const val MaxAdapterBaud = 25000
+
+    /** Lowest K-line rate of an adapter telegram for this firmware (MinBaudRate). */
+    fun minAdapterBaud(adapterType: Int, firmwareVersion: Int): Int =
+        if (adapterType < 0x0002 || firmwareVersion < 0x000D) 4000 else 980
+
+    fun parityFlags(parity: SerialPort.Parity): Int = when (parity) {
+        SerialPort.Parity.None -> KLineF1ParityNone
+        SerialPort.Parity.Even -> KLineF1ParityEven
+        SerialPort.Parity.Odd -> KLineF1ParityOdd
+        SerialPort.Parity.Mark -> KLineF1ParityMark
+        SerialPort.Parity.Space -> KLineF1ParitySpace
+    }
+
+    /**
+     * EdCustomAdapterCommon.CreateAdapterTelegram: the K-line telegram [data] wrapped with the
+     * rate, parity and inter-byte time the adapter must use, for rates other than 115200 baud.
+     * The adapter is asked not to return the echo ([KLineF1NoEcho]). [useLLine] = C# `!setDtr`
+     * (EdInterfaceObd asks for it only on concepts that use the L-line; DS2 over Bluetooth does
+     * not). Throws when the firmware or the parameters cannot do it.
+     */
+    @Throws(IOException::class)
+    fun adapterTelegram(
+        data: ByteArray,
+        length: Int,
+        baudRate: Int,
+        parity: SerialPort.Parity,
+        interByteTime: Int,
+        adapterType: Int,
+        firmwareVersion: Int,
+        useLLine: Boolean = false,
+    ): ByteArray {
+        if (adapterType < 0x0002 || firmwareVersion < AdapterTelegramVersion) {
+            throw IOException("This adapter cannot talk at $baudRate baud (Deep OBD firmware 0.3 or newer needed)")
+        }
+        if (baudRate < minAdapterBaud(adapterType, firmwareVersion) || baudRate > MaxAdapterBaud) {
+            throw IOException("This adapter cannot talk at $baudRate baud")
+        }
+        if (interByteTime !in 0..255) throw IOException("Invalid inter byte time: $interByteTime")
+        if (length !in 0..0xFFFF) throw IOException("Telegram too long: $length bytes")
+        val type2 = firmwareVersion >= AdapterTelegramType2Version
+        val t = ByteArray(length + if (type2) 11 else 9)
+        val baudHalf = baudRate shr 1
+        var flags1 = KLineF1NoEcho or parityFlags(parity)
+        if (useLLine) flags1 = flags1 or KLineF1UseLLine
+        t[0] = 0x00 // header
+        t[1] = if (type2) 0x02 else 0x00 // telegram type
+        t[2] = (baudHalf shr 8).toByte()
+        t[3] = baudHalf.toByte()
+        t[4] = flags1.toByte()
+        val dataStart = if (type2) {
+            t[5] = 0x00 // flags 2 (KWP1281 detection: not for DS2)
+            t[6] = interByteTime.toByte()
+            t[7] = Kwp1281Timeout.toByte()
+            t[8] = (length shr 8).toByte()
+            t[9] = length.toByte()
+            10
+        } else {
+            t[5] = interByteTime.toByte()
+            t[6] = (length shr 8).toByte()
+            t[7] = length.toByte()
+            8
+        }
+        System.arraycopy(data, 0, t, dataStart, length)
+        t[t.size - 1] = checksum(t, t.size - 1)
+        return t
+    }
+
+    /** True for an adapter telegram ([adapterTelegram]): header 0x00, type 0x00 or 0x02. */
+    fun isAdapterTelegram(frame: ByteArray, length: Int = frame.size): Boolean =
+        length >= 9 && frame[0].toInt() == 0 && (frame[1].toInt() == 0x00 || frame[1].toInt() == 0x02) &&
+            !isInternal(frame, length)
 }
