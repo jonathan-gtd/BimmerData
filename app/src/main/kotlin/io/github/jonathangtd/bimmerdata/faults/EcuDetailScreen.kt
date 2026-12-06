@@ -126,6 +126,10 @@ internal fun EcuDetailScreen(
                             onClick = { menu = false; ecu.sgbd?.let(navigator.openTool32) }, enabled = sgbd != null,
                         )
                         DropdownMenuItem(
+                            text = { Text(stringResource(R.string.coding_menu)) },
+                            onClick = { menu = false; navigator.openCoding(ecu.sgbd) },
+                        )
+                        DropdownMenuItem(
                             text = { Text(stringResource(if (showIdent) R.string.veh_fault_hide else R.string.veh_ecu_ident)) },
                             onClick = { menu = false; showIdent = !showIdent },
                         )

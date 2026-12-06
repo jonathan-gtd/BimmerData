@@ -1,0 +1,93 @@
+/*
+ * BimmerData - Copyright (C) 2026 Jonathan G - GPL-3.0-or-later, see LICENSE.
+ */
+package io.github.jonathangtd.bimmerdata.coding
+
+import android.graphics.Bitmap
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import io.github.jonathangtd.bimmerdata.live.coding.BlockKind
+import io.github.jonathangtd.bimmerdata.live.coding.CodingIdentity
+import io.github.jonathangtd.bimmerdata.live.coding.CodingModule
+import io.github.jonathangtd.bimmerdata.live.coding.CodingParameter
+import io.github.jonathangtd.bimmerdata.live.coding.CodingRead
+import io.github.jonathangtd.bimmerdata.live.coding.NcsData
+import io.github.jonathangtd.bimmerdata.ui.BimmerDataTheme
+import io.github.jonathangtd.bimmerdata.ui.Cockpit
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+/**
+ * Pictures of the coding screen with the user's NCS data (BIMMERDATA_NCS_DIR; MINI R50 instrument
+ * cluster, made-up block contents), to look at the layout. Run with -Pscreenshots.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "fr-w411dp-h891dp-xxhdpi")
+class CodingScreenshotTest {
+    private val out = File(System.getenv("BIMMERDATA_SCREENSHOT_DIR") ?: "build/screenshots", "coding").apply { mkdirs() }
+
+    private fun capture(name: String, content: @Composable () -> Unit) {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        activity.setContent { BimmerDataTheme { Box(Modifier.fillMaxSize().background(Cockpit.Background)) { content() } } }
+        repeat(4) { shadowOf(android.os.Looper.getMainLooper()).idle() }
+        val view = activity.window.decorView
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        view.draw(android.graphics.Canvas(bitmap))
+        File(out, name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        println("screenshot: ${File(out, name).absolutePath}")
+    }
+
+    private fun state(): CodingUiState {
+        val dir = System.getenv("BIMMERDATA_NCS_DIR")
+        assumeTrue("BIMMERDATA_NCS_DIR not set", dir != null)
+        val data = NcsData(File(dir!!))
+        val r50 = data.chassisFor("R53")
+        val kmb = r50?.ecus()?.firstOrNull { it.family == "KMB" }
+        assumeTrue("no R50 cluster data", kmb != null)
+        val module = r50!!.module(kmb!!, kmb.indexes.last())!!
+        // made-up contents: every parameter on its first value, a few on the second
+        var blocks: Map<String, ByteArray> = module.blocks.associate { it.key to ByteArray(it.length) }
+        module.parameters.forEachIndexed { i, p ->
+            if (p is CodingParameter.Choice && p.options.isNotEmpty()) {
+                blocks = module.encode(blocks, p, p.options[if (i % 3 == 0 && p.options.size > 1) 1 else 0].data)
+            }
+        }
+        val read = CodingRead(module, blocks, emptyMap())
+        val words = r50.keywords()
+        val bc = module.parameters.indexOfFirst { words.function(it.fswId) == "BC" }
+        val edit = (module.parameters[bc] as CodingParameter.Choice).let { p ->
+            val now = (module.decode(p, blocks) as CodingModule.Value.Chosen).option
+            p.options.first { it !== now }.data
+        }
+        val rows = r50.ecus().map { CodingEcuRow(it, it.family in setOf("KMB", "EMS", "EWS"), it.sgbds.first()) }
+        return CodingUiState(
+            loading = false, chassisNames = data.chassis.map { it.name }, carId = "car", carLabel = "Mini R50", carSeries = "R50",
+            chassis = r50.name, ecus = rows, selected = kmb.dataName, identity = CodingIdentity(kmb.indexes.last(), emptyList()),
+            module = module, read = read, keywords = words, translations = data.translations, edits = mapOf(bc to edit),
+            backups = listOf(CodingBackup("car", "Mini R50", "R50", kmb.dataName, module.fileName, kmb.indexes.last(), kmb.sgbd, 1_765_000_000_000, BackupReason.Read, CodingBackup.hex(blocks))),
+        ).also { check(module.blocks.any { it.kind == BlockKind.Coding }) }
+    }
+
+    @Test
+    @Config(qualifiers = "fr-w411dp-h2400dp-xxhdpi")
+    fun parameters() = capture("coding_parameters.png") { CodingContent(state(), CodingActions(onBack = {})) }
+
+    @Test
+    fun filtered() = capture("coding_filter.png") { CodingContent(state(), CodingActions(onBack = {}), initialFilter = "tacho") }
+
+    @Test
+    fun noData() = capture("coding_nodata.png") { CodingContent(CodingUiState(loading = false), CodingActions(onBack = {})) }
+}

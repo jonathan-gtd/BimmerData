@@ -97,10 +97,12 @@ fun AppRoot() {
     var editing by rememberSaveable { mutableStateOf(false) }
     var overlay by rememberSaveable { mutableStateOf<AppOverlay?>(null) }
     var tool32Sgbd by rememberSaveable { mutableStateOf<String?>(null) }
+    var codingSgbd by rememberSaveable { mutableStateOf<String?>(null) }
     val holder = rememberSaveableStateHolder()
     val navigator = remember {
         AppNavigator(
             openTool32 = { sgbd -> tool32Sgbd = sgbd; overlay = AppOverlay.Tool32 },
+            openCoding = { sgbd -> codingSgbd = sgbd; overlay = AppOverlay.Coding },
             openApiDocs = { overlay = AppOverlay.ApiDocs },
             openCar = { overlay = null; tab = AppTab.Car },
             openDashboard = { overlay = null; tab = AppTab.Dashboard },
@@ -145,6 +147,7 @@ fun AppRoot() {
                 when (overlay) {
                     AppOverlay.Tool32 -> Tool32Screen(initialSgbd = tool32Sgbd, onBack = { overlay = null })
                     AppOverlay.ApiDocs -> ApiDocsScreen(onBack = { overlay = null })
+                    AppOverlay.Coding -> io.github.jonathangtd.bimmerdata.coding.CodingScreen(initialSgbd = codingSgbd, onBack = { overlay = null })
                     // a car chosen: back to the Profiles tab when opened from it, else to the dashboard
                     AppOverlay.Events -> io.github.jonathangtd.bimmerdata.events.ui.EventsScreen(onBack = { overlay = null })
                     AppOverlay.Cars -> CarsScreen(onBack = { overlay = null }, onShown = { overlay = null; if (tab != AppTab.Car) tab = AppTab.Dashboard })
