@@ -15,7 +15,7 @@ package io.github.jonathangtd.bimmerdata.ediabas
  * - 0x10 0x85 startDiagnosticSession(programmingSession)
  *
  * Reading, fault memory clear (0x14), dynamic record definition (0x2C), routines (0x31) and
- * actuator control (0x30) stay allowed.
+ * actuator control (0x30) stay allowed. DS2 telegrams: see [checkDs2Telegram].
  */
 class SafetyGuard(@Volatile var allowDangerous: Boolean = false) {
 
@@ -52,5 +52,46 @@ class SafetyGuard(@Volatile var allowDangerous: Boolean = false) {
         }
         if (dataOffset >= length) return null
         return checkKwpService(telegram, dataOffset, length - dataOffset)
+    }
+
+    /**
+     * Same idea on a DS2 telegram (EDIABAS concept 6), checksum included or not. Two layouts:
+     * - KWP-style header `target source ? length service data` (MINI EMS2000: `B8 13 F7 02 21 13`):
+     *   byte 3 is the data length, the KWP2000 services above apply to byte 4;
+     * - classic DS2 `address length command data` (byte 1 = whole length with checksum): the
+     *   command byte is checked against [Ds2WriteCommands].
+     * A telegram that matches neither layout is let through (the job-name rules still apply).
+     */
+    fun checkDs2Telegram(telegram: ByteArray, length: Int = telegram.size): String? {
+        if (allowDangerous || length < 3) return null
+        if (length >= 5) {
+            val dataLen = telegram[3].toInt() and 0xFF
+            if (dataLen > 0 && (dataLen + 4 == length || dataLen + 5 == length)) {
+                checkKwpService(telegram, 4, dataLen)?.let { return it }
+            }
+        }
+        val total = telegram[1].toInt() and 0xFF
+        if (total == length || total == length + 1) {
+            val cmd = telegram[2].toInt() and 0xFF
+            Ds2WriteCommands[cmd]?.let { return String.format("DS2 command 0x%02X %s blocked by SafetyGuard", cmd, it) }
+        }
+        return null
+    }
+
+    companion object {
+        /**
+         * Classic DS2 commands that write to the ECU, as sent by the SGBD jobs that write (seen in
+         * the MINI R50 instrument cluster KOMBIR50: GWSZ_RESET, C_FG_AUFTRAG, GWSZ_OFFSET_SCHREIBEN,
+         * PRUEFSTEMPEL_SCHREIBEN). 0x07 is the memory write of the DS2 convention (0x06 reads).
+         * Reading (0x00 ident, 0x04 faults, 0x06 memory, 0x08 coding, 0x0B status), fault clear
+         * (0x05) and actuator control (0x0C) stay allowed.
+         */
+        val Ds2WriteCommands: Map<Int, String> = mapOf(
+            0x02 to "(counter reset, e.g. odometer)",
+            0x03 to "(data / vehicle order write)",
+            0x07 to "(memory write)",
+            0x09 to "(coding write)",
+            0x0F to "(test stamp write)",
+        )
     }
 }

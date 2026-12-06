@@ -1,7 +1,7 @@
 /*
  * BimmerData - Copyright (C) 2026 Jonathan GATARD
  * Kotlin port of EdiabasLib (https://github.com/uholeschak/ediabaslib, Ulrich Holeschak, GPL-3.0),
- * file EdiabasLib/EdInterfaceObd.cs (BMW-FAST subset) with the FTDI transport logic of
+ * file EdiabasLib/EdInterfaceObd.cs (BMW-FAST and DS2 subset) with the FTDI transport logic of
  * EdiabasLib/EdFtdiInterfaceAndroid.cs.
  *
  * This program is free software: you can redistribute it and/or modify it under the terms
@@ -19,13 +19,15 @@ import java.io.IOException
  * over K-line), TransBmwFast/TransKwp2000 (checksum, echo removal, short / one-byte / two-byte
  * length formats, NR78 "response pending" and NR21/NR23 handling, regeneration time), ObdTrans
  * retries, DTR/RTS setup and DSR as ignition / battery state, and the FTDI send/receive timing of
- * EdFtdiInterfaceAndroid.cs.
+ * EdFtdiInterfaceAndroid.cs. Concept 0x0006 (DS2: 9600 baud 8E1 on the K-line, XOR checksum,
+ * answer length taken from the SGBD's set_answer_length, TransDs2), used by the older ECUs (E36,
+ * E38, E39, E46, E53, MINI R50/R53...).
  *
  * Not ported yet: the communication thread (calls run synchronously on the job thread, which is
  * fine without idle/keep-alive traffic), frequent mode, the transmit cache, EDIC simulation,
- * simulation files, and the other concepts: DS2 (0x0006), KWP2000* (0x010D), D-CAN (0x0110),
- * KWP2000 BMW (0x010C), KWP1281, concept 1/3, TP2.0, ISO-TP. They report EDIABAS_IFH_0014
- * ("concept not implemented") and plug in as further [Protocol] values.
+ * simulation files, the frequent mode of DS2, and the other concepts: DS1 (0x0005), KWP2000*
+ * (0x010D), D-CAN (0x0110), KWP2000 BMW (0x010C), KWP1281, concept 1/3, TP2.0, ISO-TP. They report
+ * EDIABAS_IFH_0014 ("concept not implemented") and plug in as further [Protocol] values.
  *
  * Extensions: [safetyGuard] blocks dangerous services before they are sent, [frameListener]
  * reports every telegram with a timestamp, [stats] counts telegrams and protocol waits.
@@ -41,7 +43,7 @@ class EdInterfaceObd(
 ) : EdInterfaceBase() {
 
     /** Transmit function selected by the concept (C# ParTransmitFunc delegate). */
-    enum class Protocol { None, BmwFast }
+    enum class Protocol { None, BmwFast, Ds2 }
 
     enum class FrameDirection { Tx, Echo, Rx, Error }
 
@@ -195,8 +197,38 @@ class EdInterfaceObd(
                     parSendSetDtr = !adapterEcho
                 }
 
-                // Planned: DS2 (0x0006), KWP2000* (0x010D), D-CAN (0x0110). See EdInterfaceObd.cs.
-                0x0006, 0x010D, 0x0110 -> {
+                0x0006 -> { // DS2
+                    if (value.size < 8) {
+                        setError(ErrorCodes.EDIABAS_IFH_0041)
+                        return
+                    }
+                    if (value.size >= 10) {
+                        evalChecksumPar(value[9])
+                    }
+                    // length byte right after the address byte, unless the SGBD sets another
+                    // answer length (set_answer_length, run after set_communication_pars)
+                    commAnswerLenProtected[0] = -1
+                    commAnswerLenProtected[1] = 0
+                    baudRate = value[1].toInt()
+                    parity = SerialParity.Even
+                    protocol = Protocol.Ds2
+                    parTimeoutStd = value[5].toInt()
+                    parRegenTime = value[6].toInt()
+                    parTimeoutTelEnd = value[7].toInt()
+                    if (value.size >= 9) {
+                        parInterbyteTime = value[8].toInt()
+                    }
+                    parSendSetDtr = !adapterEcho // DS2 uses DTR
+                    ecuConnected = true
+                    // C# supports the frequent mode of DS2; this port does not (no comm thread)
+                    if (parTimeoutStd <= 0) { // checkStdTimeout
+                        parTimeoutStd = DefaultStdTimeout
+                        logFormat("No timeout specified, using: {0}", parTimeoutStd)
+                    }
+                }
+
+                // Planned: DS1 (0x0005), KWP2000* (0x010D), D-CAN (0x0110). See EdInterfaceObd.cs.
+                0x0005, 0x010D, 0x0110 -> {
                     logFormat("*** Concept not implemented yet: {0:X04}", concept)
                     setError(ErrorCodes.EDIABAS_IFH_0014)
                     return
@@ -305,6 +337,7 @@ class EdInterfaceObd(
         }
         val blocked = when (protocol) {
             Protocol.BmwFast -> safetyGuard.checkBmwFastTelegram(sendData)
+            Protocol.Ds2 -> safetyGuard.checkDs2Telegram(sendData)
             Protocol.None -> null
         }
         if (blocked != null) {
@@ -340,6 +373,7 @@ class EdInterfaceObd(
             if (i > 0) stats.retries++
             val result = when (protocol) {
                 Protocol.BmwFast -> transBmwFast(sendData, sendDataLength, recBuffer)
+                Protocol.Ds2 -> transDs2(sendData, sendDataLength, recBuffer)
                 Protocol.None -> Pair(ErrorCodes.EDIABAS_IFH_0006, 0)
             }
             errorCode = result.first
@@ -514,11 +548,118 @@ class EdInterfaceObd(
         }
     }
 
+    // EdInterfaceObd.cs: TransDs2. The answer length comes from commAnswerLen: > 0 fixed length,
+    // < 0 offset of the length byte (+ commAnswerLen[1]); the checksum is included in both.
+    private fun transDs2(sendData: ByteArray, sendDataLength: Int, receiveData: ByteArray): Pair<ErrorCodes, Int> {
+        if (sendDataLength > 0) {
+            var sendLength = sendDataLength
+            if (!parChecksumByUser) {
+                sendData[sendLength] = calcChecksumXor(sendData, sendLength)
+                sendLength++
+            }
+            logData(sendData, 0, sendLength, "Send")
+
+            val regenStart = System.nanoTime()
+            val lastResponse = lastResponseNanos
+            if (lastResponse != null) {
+                while (System.nanoTime() - lastResponse < parRegenTime * NanosPerMs && !cancelRequested) {
+                    Thread.sleep(1)
+                }
+            }
+            stats.regenWaitNanos += System.nanoTime() - regenStart
+
+            emitFrame(FrameDirection.Tx, sendData.copyOf(sendLength))
+            stats.telegrams++
+            if (!sendTelegram(sendData, sendLength, parSendSetDtr, parInterbyteTime)) {
+                errorNote("*** Sending failed")
+                return Pair(ErrorCodes.EDIABAS_IFH_0003, 0)
+            }
+            if (adapterEcho) {
+                // remove remote echo
+                if (!receiveBytes(receiveData, 0, sendLength, EchoTimeout, parTimeoutTelEnd)) {
+                    errorNote("*** No echo received")
+                    receiveBytes(receiveData, 0, receiveData.size, EchoTimeout, parTimeoutTelEnd, true)
+                    return Pair(ErrorCodes.EDIABAS_IFH_0003, 0)
+                }
+                logData(receiveData, 0, sendLength, "Echo")
+                emitFrame(FrameDirection.Echo, receiveData.copyOf(sendLength))
+                for (i in 0 until sendLength) {
+                    if (receiveData[i] != sendData[i]) {
+                        errorNote("*** Echo incorrect")
+                        receiveBytes(receiveData, 0, receiveData.size, parTimeoutStd, parTimeoutTelEnd, true)
+                        return Pair(ErrorCodes.EDIABAS_IFH_0003, 0)
+                    }
+                }
+            }
+        }
+
+        // header bytes: up to and including the length byte
+        var headerLen = commAnswerLenProtected[0].toInt()
+        if (headerLen < 0) {
+            headerLen = -headerLen + 1
+        }
+        if (headerLen == 0) {
+            errorNote("*** Header length zero")
+            return Pair(ErrorCodes.EDIABAS_IFH_0041, 0)
+        }
+        if (headerLen > receiveData.size) {
+            errorNote("*** Header length too long: $headerLen")
+            return Pair(ErrorCodes.EDIABAS_IFH_0041, 0)
+        }
+        if (!receiveBytes(receiveData, 0, headerLen, parTimeoutStd, parTimeoutTelEnd)) {
+            errorNote("*** No header received")
+            return Pair(ErrorCodes.EDIABAS_IFH_0009, 0)
+        }
+
+        val recLength = telLengthDs2(receiveData)
+        if (recLength <= 0) {
+            errorNote("*** Receive length zero")
+            return Pair(ErrorCodes.EDIABAS_IFH_0009, 0)
+        }
+        if (recLength > receiveData.size) {
+            logData(receiveData, 0, headerLen, "*** Rec")
+            errorNote("*** Receive length too long: $recLength")
+            receiveBytes(receiveData, 0, receiveData.size, parTimeoutTelEnd, parTimeoutTelEnd, true)
+            return Pair(ErrorCodes.EDIABAS_IFH_0009, 0)
+        }
+        if (!receiveBytes(receiveData, headerLen, recLength - headerLen, parTimeoutTelEnd, parTimeoutTelEnd)) {
+            logData(receiveData, 0, minOf(4, headerLen), "*** Rec")
+            errorNote("*** No tail received: Length=$recLength")
+            return Pair(ErrorCodes.EDIABAS_IFH_0009, 0)
+        }
+        logData(receiveData, 0, recLength, "Resp")
+        emitFrame(FrameDirection.Rx, receiveData.copyOf(recLength))
+        if (!parChecksumNoCheck) {
+            if (calcChecksumXor(receiveData, recLength - 1) != receiveData[recLength - 1]) {
+                errorNote("*** Checksum incorrect")
+                receiveBytes(receiveData, 0, receiveData.size, parTimeoutStd, parTimeoutTelEnd, true)
+                return Pair(ErrorCodes.EDIABAS_IFH_0009, 0)
+            }
+        }
+
+        lastResponseNanos = System.nanoTime()
+        return Pair(ErrorCodes.EDIABAS_ERR_NONE, recLength)
+    }
+
+    // EdInterfaceObd.cs: TelLengthDs2, telegram length with checksum (0 = unknown)
+    private fun telLengthDs2(dataBuffer: ByteArray): Int {
+        var telLength = commAnswerLenProtected[0].toInt() // > 0: fixed length
+        if (telLength < 0) { // offset of the length byte in the buffer
+            val offset = -telLength
+            if (dataBuffer.size < offset) return 0
+            telLength = (dataBuffer[offset].toInt() and 0xFF) + commAnswerLenProtected[1] // + answer offset
+        }
+        return telLength
+    }
+
     // EdInterfaceObd.cs: SendData(sendData, length, setDtr, interbyteTime)
     private fun sendTelegram(data: ByteArray, length: Int, setDtr: Boolean, interbyteTime: Int): Boolean {
         if (length <= 0) return true
         try {
-            if (interbyteTime > 0) {
+            // a transport that builds its own telegrams (Deep OBD adapter) times the bytes itself
+            if (port.setInterByteTime(interbyteTime)) {
+                sendRaw(data, length, setDtr, keepInBuffer = false)
+            } else if (interbyteTime > 0) {
                 val interbyteNanos = ((interbyteTime + byteTimeMs()) * NanosPerMs).toLong()
                 port.purgeInput()
                 val single = ByteArray(1)
@@ -792,6 +933,16 @@ class EdInterfaceObd(
 
         /** Echo timeout in ms (EdInterfaceObd.cs EchoTimeout). */
         const val EchoTimeout = 100
+
+        /** Receive timeout when the SGBD gives none (EdInterfaceObd.cs DefaultStdTimeout, 60 s). */
+        const val DefaultStdTimeout = 60000
+
+        /** EdInterfaceObd.cs CalcChecksumXor (DS1 / DS2 telegrams). */
+        fun calcChecksumXor(data: ByteArray, length: Int): Byte {
+            var sum = 0
+            for (i in 0 until length) sum = sum xor data[i].toInt()
+            return sum.toByte()
+        }
 
         private const val NanosPerMs = 1_000_000L
 

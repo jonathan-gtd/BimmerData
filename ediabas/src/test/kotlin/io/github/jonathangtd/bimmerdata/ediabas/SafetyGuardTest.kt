@@ -57,4 +57,30 @@ class SafetyGuardTest {
         assertNull(guard.checkKwpService(bytes("10")))
         assertNull(guard.checkKwpService(ByteArray(0)))
     }
+
+    // ---- DS2 (concept 6): telegrams exactly as the MINI R50 SGBDs send them (checksum not yet appended) ----
+
+    @Test
+    fun `DS2 with KWP-style header (EMS2K) checks the KWP2000 service`() {
+        for (data in listOf("B8 13 F7 06 3D 00 00 00 01 02", "B8 13 F7 03 10 85 01", "B8 13 F7 02 27 01", "B8 13 F7 03 34 00 10")) {
+            assertNotNull(guard.checkDs2Telegram(bytes(data)), data)
+        }
+        // with the XOR checksum appended too
+        assertNotNull(guard.checkDs2Telegram(bytes("B8 13 F7 06 3D 00 00 00 01 02 64")))
+        for (data in listOf("B8 13 F7 02 1A 80", "B8 13 F7 02 21 13", "B8 13 F7 04 18 00 00 00", "B8 13 F7 03 14 00 00", "B8 13 F7 01 20", "B8 13 F7 02 11 01")) {
+            assertNull(guard.checkDs2Telegram(bytes(data)), data)
+        }
+    }
+
+    @Test
+    fun `classic DS2 (KOMBIR50) blocks the write commands`() {
+        for (data in listOf("80 05 02 01", "80 0A 03 02 54 43 00 00 00", "80 07 09 63 64 0B", "80 07 0F 01 02 03", "80 08 07 00 10 00 01")) {
+            assertNotNull(guard.checkDs2Telegram(bytes(data)), data)
+        }
+        assertNotNull(guard.checkDs2Telegram(bytes("80 05 02 01 86")), "checksum included")
+        for (data in listOf("80 04 00", "80 09 06 04 00 3F E9 02", "80 05 0B 0A", "80 05 08 00", "80 06 0C 0F 01", "80 04 9F", "80 04 05")) {
+            assertNull(guard.checkDs2Telegram(bytes(data)), data)
+        }
+        assertNull(SafetyGuard(allowDangerous = true).checkDs2Telegram(bytes("80 05 02 01")))
+    }
 }

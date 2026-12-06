@@ -208,7 +208,8 @@ class EdInterfaceObdTest {
     @Test
     fun `unsupported concept reports IFH-0014`() {
         val iface = connect(SimulatedKLine.withEcu { null })
-        assertEquals(ErrorCodes.EDIABAS_IFH_0014, errorOf { iface.commParameter = uintArrayOf(0x0006u, 9600u, 0u, 0u, 0u, 0u, 0u, 0u) })
+        // DS1 (concept 5): not ported (DS2, concept 6, is: see Ds2InterfaceTest)
+        assertEquals(ErrorCodes.EDIABAS_IFH_0014, errorOf { iface.commParameter = uintArrayOf(0x0005u, 9600u, 0u, 0u, 0u, 0u, 0u, 0u) })
         assertFalse(iface.bmwFastProtocol)
     }
 
