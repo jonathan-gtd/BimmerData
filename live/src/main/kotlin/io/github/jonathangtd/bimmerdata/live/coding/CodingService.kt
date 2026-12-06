@@ -138,7 +138,7 @@ class CodingPlan private constructor(val module: CodingModule, val changes: List
 
 /**
  * Reads and writes the coding data of one ECU on the shared cable, the way NCS Expert does it for
- * the DS2 / KWP2000 ECUs of the E-series and the first MINI: IDENT gives the coding index (which
+ * the DS2 / KWP2000 ECUs of the E-series and the first MINI: C_CI_LESEN or IDENT gives the coding index (which
  * `*.Cxx` file describes the data), C_C_LESEN reads a block, C_C_AUFTRAG writes one.
  *
  * Reliability rules:
@@ -155,8 +155,8 @@ class CodingPlan private constructor(val module: CodingModule, val changes: List
  */
 class CodingService(private val cable: CableExecutor, private val label: String = "Coding") {
 
-    /** IDENT only (one operation). */
-    suspend fun identify(sgbd: String): CodingIdentity = cable.exclusive("$label: ${name(sgbd)} IDENT") { a -> identify(a, sgbd) }
+    /** The coding index only (one operation). */
+    suspend fun identify(sgbd: String): CodingIdentity = cable.exclusive("$label: ${name(sgbd)} coding index") { a -> identify(a, sgbd) }
 
     /** IDENT, the coding data of the index ([moduleFor], null: no data file), every block: one operation. */
     suspend fun identifyAndRead(sgbd: String, moduleFor: (Int) -> CodingModule?): IdentifiedRead =
@@ -186,14 +186,25 @@ class CodingService(private val cable: CableExecutor, private val label: String 
 
     // ---------------------------------------------------------------- on the cable (engine thread)
 
-    private fun identify(a: CableAccess, sgbd: String): CodingIdentity = try {
-        val sets = a.executeJob(sgbd, "IDENT").drop(1)
+    /**
+     * The coding index the way NCS Expert reads it: C_CI_LESEN when the SGBD has it (KWP2000 ECUs:
+     * `1A 9B`, the manufacturer coding index, else `1A 80`), IDENT otherwise (DS2 ECUs).
+     */
+    private fun identify(a: CableAccess, sgbd: String): CodingIdentity {
+        val ci = runJob(a, sgbd, "C_CI_LESEN")
+        if (ci.codingIndex != null) return ci
+        val ident = runJob(a, sgbd, "IDENT")
+        return if (ident.codingIndex == null && ident.error == null) ident.copy(error = ci.error) else ident
+    }
+
+    private fun runJob(a: CableAccess, sgbd: String, job: String): CodingIdentity = try {
+        val sets = a.executeJob(sgbd, job).drop(1)
         val values = sets.flatMap { set -> set.entries.filter { !it.key.startsWith("_") }.map { it.key to show(it.value) } }
         val status = sets.lastOrNull()?.get("JOB_STATUS")?.opData as? String
         val index = if (status == null || status == "OKAY") sets.firstNotNullOfOrNull { it["ID_COD_INDEX"]?.opData }?.let(::toInt) else null
-        CodingIdentity(index, values, if (status != null && status != "OKAY") status else null)
+        CodingIdentity(index, values, if (status != null && status != "OKAY") "$job: $status" else null)
     } catch (e: Exception) {
-        CodingIdentity(null, emptyList(), EdiabasJobRunner.describe(e))
+        CodingIdentity(null, emptyList(), "$job: ${EdiabasJobRunner.describe(e)}")
     }
 
     private fun readAll(a: CableAccess, sgbd: String, module: CodingModule): CodingRead {

@@ -182,4 +182,37 @@ class CodingServiceTest {
             println("  ${words.function(v.parameter.fswId)} = $text")
         }
     }
+
+    @Test
+    fun `E90 engine MSV70 (KWP2000 on BMW-FAST) - read, change, write, read back`() = runBlocking {
+        val chassis = NcsData(LiveTestData.ncsDir()).chassisFor("E90")
+        val codable = chassis?.ecusForSgbd("msv70")?.firstOrNull()
+        assumeTrue(codable != null, "no E89 coding data for MSV70")
+        val ecuDir = LiveTestData.ecuDirWith("msv70.prg")
+        val module = chassis!!.module(codable!!, codable.indexes.last())!!
+        val sim = io.github.jonathangtd.bimmerdata.ediabas.sim.EcuSimulator()
+        module.blocks.forEach { b -> sim.codingData[b.number!!.toInt()] = ByteArray(b.length) { i -> (0x21 * (i + 1)).toByte() } }
+        val iface = EdInterfaceObd(io.github.jonathangtd.bimmerdata.ediabas.sim.SimulatedKLine.withEcu(false, respond = sim::respond))
+        val ed = EdiabasNet("EcuPath=${ecuDir.path}")
+        ed.edInterfaceClass = iface
+        assertTrue(iface.interfaceConnect())
+        val cable = DirectCable(ed, iface)
+        val service = CodingService(cable)
+        val r = service.identifyAndRead("msv70") { module }
+        val read = r.read!!
+        println("${module.fileName}: ${module.blocks.map { "%04X".format(it.number) }} index ${r.identity.codingIndex}")
+        assertTrue(read.complete, read.errors.toString())
+        module.blocks.forEach { b -> assertArrayEquals(sim.codingData[b.number!!.toInt()], read.blocks[b.key], b.name) }
+        val i = module.parameters.indexOfFirst { p -> p is CodingParameter.Choice && module.blocks[p.location.block].kind == BlockKind.Coding && p.options.size >= 2 }
+        assumeTrue(i >= 0, "no parameter with a choice")
+        val p = module.parameters[i] as CodingParameter.Choice
+        val now = module.decode(p, read.blocks) as CodingModule.Value.Chosen
+        val other = p.options.first { !it.data.contentEquals(now.unpacked) }
+        val plan = CodingPlan.of(module, read.blocks, module.encode(read.blocks, p, other.data))
+        val report = service.write("msv70", plan, UserConfirmation("coding"), r.identity.codingIndex!!)
+        assertTrue(report.ok, report.toString())
+        val block = plan.changes.single().block
+        assertArrayEquals(plan.changes.single().after, sim.codingData[block.number!!.toInt()])
+        assertEquals(other.pswId, (module.decode(p, report.after!!.blocks) as CodingModule.Value.Chosen).option?.pswId)
+    }
 }
