@@ -202,17 +202,62 @@ class DeepObdTest {
     }
 
     @Test
-    fun `other baud rates and old firmware long telegrams are refused`() {
+    fun `rates the firmware cannot do and old firmware long telegrams are refused`() {
         val sim = adapter()
         sim.firmwareVersion = 0x000B
         val port = DeepObdPort(sim, fast)
         port.open()
+        port.setParameters(2400) // below 4000 baud before firmware 0.13
+        assertThrows<IOException> { port.write(EdInterfaceObdTest.bytes("80 04 00 84")) }
+        port.setParameters(30000) // above 25000
+        assertThrows<IOException> { port.write(EdInterfaceObdTest.bytes("80 04 00 84")) }
         port.setParameters(10400)
-        assertThrows<IOException> { port.write(EdInterfaceObdTest.bytes("82 12 F1 1A 80 1F")) }
+        port.write(EdInterfaceObdTest.bytes("80 04 00 84")) // adapter telegram
+        assertEquals(1, sim.adapterTelegrams.size)
         port.setParameters(115200)
         port.write(EdInterfaceObdTest.bytes("82 12 F1 1A 80 1F"))
         val long = byteArrayOf(0x80.toByte(), 0x12, 0xF1.toByte(), 0, 0, 1, 0x1A, 0)
         val ex = assertThrows<IOException> { port.write(long) }
         assertTrue(ex.message!!.contains("0.12"))
+    }
+
+    @Test
+    fun `adapter telegram format of EdCustomAdapterCommon (types 0 and 2)`() {
+        val data = EdInterfaceObdTest.bytes("80 04 00 84")
+        // firmware 0.15: type 2, 9600 baud -> 4800 = 0x12C0, no echo + even parity, flags 2, inter-byte, KWP1281 timeout, length
+        val t2 = DeepObdProtocol.adapterTelegram(data, data.size, 9600, io.github.jonathangtd.bimmerdata.ediabas.SerialPort.Parity.Even, 0, 0x0005, 0x000F)
+        assertEquals("00 02 12 C0 21 00 00 3C 00 04 80 04 00 84 ${"%02X".format(DeepObdProtocol.checksum(t2, t2.size - 1).toInt() and 0xFF)}", TestEcu.hex(t2))
+        // firmware 0.7: type 0, inter-byte 5 ms
+        val t0 = DeepObdProtocol.adapterTelegram(data, data.size, 9600, io.github.jonathangtd.bimmerdata.ediabas.SerialPort.Parity.Even, 5, 0x0005, 0x0007)
+        assertEquals("00 00 12 C0 21 05 00 04 80 04 00 84", TestEcu.hex(t0.copyOf(t0.size - 1)))
+        assertTrue(DeepObdProtocol.isAdapterTelegram(t0) && DeepObdProtocol.isAdapterTelegram(t2))
+        assertFalse(DeepObdProtocol.isAdapterTelegram(DeepObdProtocol.telegram(DeepObdProtocol.CmdVoltage, DeepObdProtocol.CmdVoltage)))
+        // firmware 0.2: no adapter telegrams at all
+        assertThrows<IOException> {
+            DeepObdProtocol.adapterTelegram(data, data.size, 9600, io.github.jonathangtd.bimmerdata.ediabas.SerialPort.Parity.Even, 0, 0x0005, 0x0002)
+        }
+    }
+
+    @Test
+    fun `a DS2 telegram goes out as an adapter telegram, with the echo put back by the port`() {
+        val car = SimulatedKLine({ r ->
+            val body = EdInterfaceObdTest.bytes("80 05 A0 01")
+            listOf(SimulatedKLine.Reply(body + EdInterfaceObd.calcChecksumXor(body, body.size)))
+        }, ecuBaudRate = 9600, framing = SimulatedKLine.Framing.Ds2()).also { it.ecuParity = io.github.jonathangtd.bimmerdata.ediabas.SerialPort.Parity.Even }
+        val sim = DeepObdAdapterSimulator(car)
+        val port = DeepObdPort(sim, fast)
+        val ed = EdiabasNet("IfhTrace=0")
+        ed.use {
+            val iface = EdInterfaceObd(port)
+            ed.edInterfaceClass = iface
+            assertTrue(iface.interfaceConnect())
+            iface.commParameter = uintArrayOf(0x0006u, 9600u, 0x80u, 0u, 0u, 500u, 25u, 20u, 0u)
+            val answer = iface.transmitData(EdInterfaceObdTest.bytes("80 04 00"))
+            assertEquals("80 05 A0 01 24", TestEcu.hex(answer))
+            assertEquals("80 04 00 84", TestEcu.hex(car.requests.single()), "on the K-line at 9600 8E1")
+            val tel = sim.adapterTelegrams.single()
+            assertEquals(0x21, tel[4].toInt() and 0xFF, "no echo, even parity, no L-line")
+            assertEquals(0, car.checksumErrors)
+        }
     }
 }
