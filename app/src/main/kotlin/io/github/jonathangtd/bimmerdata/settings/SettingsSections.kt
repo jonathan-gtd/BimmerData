@@ -81,6 +81,18 @@ internal fun ToolsSection() {
             }
             Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = Cockpit.Muted, modifier = Modifier.size(20.dp))
         }
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button) { navigator.openCoding(null) },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(painterResource(R.drawable.ic_edit), contentDescription = null, tint = Cockpit.Accent, modifier = Modifier.size(24.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(stringResource(R.string.coding_title), color = Cockpit.Text, fontSize = 16.sp)
+                Hint(stringResource(R.string.coding_hint))
+            }
+            Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = Cockpit.Muted, modifier = Modifier.size(20.dp))
+        }
     }
 }
 
