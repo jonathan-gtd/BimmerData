@@ -315,6 +315,18 @@ class AcquisitionEngine(
         failQueued("Disconnected")
     }
 
+    /**
+     * The user disconnected: [stop], and the transport is let go at once ([EdInterfaceBase.interfaceAbort])
+     * so that a connect or a receive in progress (a Bluetooth connect to an adapter that is not
+     * there takes seconds) does not hold the loop. No new connection is tried. The engine is
+     * not started again after this; [stopAndJoin] and [close] still apply.
+     */
+    fun abort() {
+        abortRequested = true
+        stop()
+        runCatching { iface.interfaceAbort() }
+    }
+
     // ---------------------------------------------------------------- shared cable
 
     override suspend fun <T> exclusive(reason: String, block: (CableAccess) -> T): T {

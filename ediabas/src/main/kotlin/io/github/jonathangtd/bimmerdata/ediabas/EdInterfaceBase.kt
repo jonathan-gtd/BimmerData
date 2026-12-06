@@ -51,6 +51,15 @@ abstract class EdInterfaceBase : Closeable {
 
     open fun interfaceDisconnect(): Boolean = true
 
+    /**
+     * The user disconnected: cancels the running transmission and lets the transport go at once,
+     * from any thread, even while a connect or a receive is blocked. The interface is not
+     * connected again after this.
+     */
+    open fun interfaceAbort() {
+        transmitCancel(true)
+    }
+
     /** Simulation (.sim files) is not ported. */
     open fun isSimulationMode(): Boolean = false
 

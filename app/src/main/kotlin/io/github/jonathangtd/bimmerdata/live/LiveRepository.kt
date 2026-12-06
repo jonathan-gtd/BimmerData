@@ -41,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /** How the app reaches the car: K+DCAN cable, Deep OBD Bluetooth adapter, or the simulated car. */
 enum class LiveMode { Usb, Bluetooth, Simulation }
@@ -172,8 +173,20 @@ class LiveRepository private constructor(context: Context) : CableExecutor {
     /** The simulated car keeps its state (cleared faults stay cleared) for the app's life. */
     private val simulator by lazy { VehicleSimulator.e90(EcuSimulator(liveValues = true)) }
 
-    // ---- guarded by mutex ----
-    private var engine: AcquisitionEngine? = null
+    // ---- written under mutex; read without it by disconnect() to let the cable go at once ----
+    @Volatile private var engine: AcquisitionEngine? = null
+
+    /**
+     * Bumped by every [connect], [disconnect] and connection made by [ensureEngine]: a connection
+     * started before a newer one or before a disconnect no longer changes [connection].
+     */
+    private val generation = AtomicLong()
+
+    /** Bumped by [disconnect] only: an operation waiting for a connection gives up instead of reconnecting. */
+    private val disconnects = AtomicLong()
+
+    /** Orders the writes of [connection] by [connectNow] against [disconnect]. */
+    private val stateLock = Any()
 
     /**
      * Every measurement read now, with its label and unit: the whole active profile, not only the
@@ -216,19 +229,39 @@ class LiveRepository private constructor(context: Context) : CableExecutor {
     fun connect(mode: LiveMode, automatic: Boolean = false) {
         connectJob?.cancel()
         setReadingPaused(false) // a new connection reads
-        connectJob = scope.launch { connectNow(mode, automatic) }
+        val gen = generation.incrementAndGet()
+        connectJob = scope.launch { connectNow(mode, automatic, gen) }
     }
 
-    /** Stops reading and recording and releases the cable. */
+    /**
+     * Stops reading and recording and releases the cable. [connection] is
+     * [LiveConnection.Disconnected] as soon as this returns, even while a Bluetooth connect or a
+     * long job is still running: they are interrupted ([AcquisitionEngine.abort]), and nothing
+     * connects again until the user (or an explicit operation started afterwards) asks for it.
+     */
     fun disconnect() {
+        val gen = synchronized(stateLock) {
+            disconnects.incrementAndGet()
+            val g = generation.incrementAndGet()
+            _connection.value = LiveConnection.Disconnected
+            g
+        }
         connectJob?.cancel()
         setReadingPaused(false)
+        engine?.abort()
         scope.launch {
             mutex.withLock {
-                shutdownEngine()
-                _connection.value = LiveConnection.Disconnected
+                // a connect made meanwhile shut this engine down itself and owns the state
+                if (generation.get() == gen) shutdownEngine()
             }
         }
+    }
+
+    /** Sets [connection] for the connection [gen] only; false when a newer connect or a disconnect came meanwhile. */
+    private fun publish(gen: Long, state: LiveConnection): Boolean = synchronized(stateLock) {
+        if (generation.get() != gen) return false
+        _connection.value = state
+        true
     }
 
     private val _paused = MutableStateFlow(false)
@@ -270,39 +303,57 @@ class LiveRepository private constructor(context: Context) : CableExecutor {
      */
     override suspend fun <T> exclusive(reason: String, block: (CableAccess) -> T): T = ensureEngine().exclusive(reason, block)
 
-    /** Jobs of the vehicle scan and fault memory on the shared cable. */
-    fun jobRunner(label: String = "Faults"): JobRunner = SharedJobRunner(this, label)
+    /**
+     * Jobs of the vehicle scan and fault memory on the shared cable. [connectIfNeeded] false: the
+     * jobs only run on the current connection and never start one (checks made by the app on its
+     * own, which must not reconnect behind a disconnect).
+     */
+    fun jobRunner(label: String = "Faults", connectIfNeeded: Boolean = true): JobRunner =
+        SharedJobRunner(if (connectIfNeeded) this else connectedOnly, label)
 
-    /** The running engine, connecting first if needed. */
+    private val connectedOnly = object : CableExecutor {
+        override suspend fun <T> exclusive(reason: String, block: (CableAccess) -> T): T =
+            (currentEngine() ?: throw CableUnavailableException(DisconnectedMessage)).exclusive(reason, block)
+    }
+
+    /**
+     * The running engine, connecting first if needed. An operation that was waiting for a
+     * connection when the user disconnected fails instead of connecting again.
+     */
     private suspend fun ensureEngine(): AcquisitionEngine {
+        val before = disconnects.get()
         connectJob?.join() // a connection in progress
         currentEngine()?.let { return it }
+        if (disconnects.get() != before) throw CableUnavailableException(DisconnectedMessage)
         val mode = settings.state.value.lastMode ?: throw CableUnavailableException(NoModeMessage)
-        val job = scope.launch { connectNow(mode) }
+        val gen = generation.incrementAndGet()
+        val job = scope.launch { connectNow(mode, gen = gen) }
         connectJob = job
         job.join()
         currentEngine()?.let { return it }
+        if (disconnects.get() != before) throw CableUnavailableException(DisconnectedMessage)
         throw CableUnavailableException((_connection.value as? LiveConnection.Failed)?.message ?: "Not connected")
     }
 
     private fun currentEngine(): AcquisitionEngine? =
         if (_connection.value is LiveConnection.Connected) engine?.takeIf { it.isRunning } else null
 
-    private suspend fun connectNow(mode: LiveMode, automatic: Boolean = false) {
+    private suspend fun connectNow(mode: LiveMode, automatic: Boolean = false, gen: Long) {
         mutex.withLock {
+            if (generation.get() != gen) return // a newer connect or a disconnect came first
             shutdownEngine()
-            _connection.value = LiveConnection.Connecting(mode)
+            if (!publish(gen, LiveConnection.Connecting(mode))) return
             settings.update { it.copy(lastMode = mode) }
             val (iface, name) = when (mode) {
                 LiveMode.Simulation -> EdInterfaceObd(simulator.kLine(realisticTiming = true)) to SimulationLabel
                 LiveMode.Usb -> {
                     val usbManager = UsbCable.usbManager(app)
                     val device = UsbCable.findCable(usbManager) ?: run {
-                        _connection.value = LiveConnection.Failed(mode, NoCableMessage)
+                        publish(gen, LiveConnection.Failed(mode, NoCableMessage))
                         return
                     }
                     if (!UsbCable.requestPermission(app, usbManager, device)) {
-                        _connection.value = LiveConnection.Failed(mode, UsbDeniedMessage)
+                        publish(gen, LiveConnection.Failed(mode, UsbDeniedMessage))
                         return
                     }
                     val port = UsbFtdiSerialPort(usbManager, device)
@@ -317,7 +368,7 @@ class LiveRepository private constructor(context: Context) : CableExecutor {
                         else -> null
                     }
                     if (problem != null) {
-                        _connection.value = LiveConnection.Failed(mode, problem)
+                        publish(gen, LiveConnection.Failed(mode, problem))
                         return
                     }
                     // RFCOMM connect + adapter detection run in the engine's connect step (with retries)
@@ -328,6 +379,10 @@ class LiveRepository private constructor(context: Context) : CableExecutor {
             val e = AcquisitionEngine(iface, edCatalog, AcquisitionEngine.Config(firstConnectAttempts = FirstConnectAttempts))
             e.setPaused(_paused.value)
             engine = e
+            if (generation.get() != gen) { // disconnect() did not see this engine: let it go here
+                shutdownEngine()
+                return
+            }
             proxy.attach(e)
             e.start()
             // "Connected" only once the cable / adapter answered: an adapter that is not there is
@@ -335,14 +390,13 @@ class LiveRepository private constructor(context: Context) : CableExecutor {
             if (e.link.first { it != AcquisitionEngine.LinkState.Pending } == AcquisitionEngine.LinkState.Unreachable) {
                 val why = e.status.value.message
                 shutdownEngine()
-                _connection.value = if (automatic) {
-                    LiveConnection.Disconnected
-                } else {
-                    LiveConnection.Failed(mode, why ?: unreachableMessage(name))
-                }
+                publish(gen, if (automatic) LiveConnection.Disconnected else LiveConnection.Failed(mode, why ?: unreachableMessage(name)))
                 return
             }
-            _connection.value = LiveConnection.Connected(mode, name)
+            if (!publish(gen, LiveConnection.Connected(mode, name))) {
+                shutdownEngine() // disconnected while the adapter was answering
+                return
+            }
             startService() // every mode: the app says it keeps working in the background
         }
     }
@@ -416,6 +470,7 @@ class LiveRepository private constructor(context: Context) : CableExecutor {
         const val BtPermissionMessage = "Bluetooth permission not granted"
         const val BtOffMessage = "Bluetooth is off"
         const val NotBluetoothMessage = "Not connected over Bluetooth"
+        const val DisconnectedMessage = "Disconnected"
         const val NoModeMessage = "Not connected: tap Connect and choose the cable, Bluetooth or the simulation"
 
         // holds only the application context

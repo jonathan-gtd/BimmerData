@@ -793,6 +793,11 @@ class EdInterfaceObd(
         return true
     }
 
+    override fun interfaceAbort() {
+        transmitCancel(true)
+        port.abort()
+    }
+
     // ---- properties ----
 
     override val bmwFastProtocol: Boolean get() = protocol == Protocol.BmwFast
