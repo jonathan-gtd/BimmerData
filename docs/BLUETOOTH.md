@@ -24,7 +24,7 @@ K-line protocol of the E-series before 03/2007. The replacement firmware adds th
 |---|---|---|
 | E-series up to 03/2007 (E90/E91 early, E60, E83…) with BMW-FAST | K-line (OBD pin 7) | CAN mode **Automatic** or **K-line only** |
 | E-series from 03/2007 | D-CAN (pins 6/14) | D-CAN, not supported by BimmerData yet |
-| DS2 cars (E36, E38, E39, E46, E52, E53, E83, E85, E86) | K-line + L-line | needs a pin 7 + 8 bridge in the adapter; DS2 not supported by BimmerData yet |
+| DS2 cars (MINI R50/R53, E36, E38, E39, E46, E52, E53, E83, E85, E86) | K-line (OBD pin 7), 9600 baud | CAN mode **Automatic** or **K-line only**; some older cars also need the L-line (pin 8 bridge in the adapter) — BimmerData sends DS2 without L-line, like EdiabasLib |
 
 **K-line on the board:** the ELM327 board must have its K-line driver populated (most PIC18F25K80
 boards with "ISO 9141 / KWP2000" support do). Without it the adapter connects, reports its firmware,
@@ -59,6 +59,11 @@ Optional: **Connect to the adapter when the app starts**, for an adapter that st
 - BMW-FAST telegrams then go to the adapter unchanged at 115200 baud; the adapter sends them on
   the K-line, echoes them and returns the ECU answers, exactly like the K+DCAN cable. Reads are
   the same as on the cable (whole job with `JA` on every read, at most 8 reads/s per ECU).
+- DS2 telegrams (9600 baud 8E1) are wrapped in an *adapter telegram* that tells the firmware the
+  rate, the parity and the inter-byte time (`00 02 12 C0 21 …`, EdiabasLib's
+  `EdCustomAdapterCommon.CreateAdapterTelegram`). The adapter does not echo them; BimmerData puts
+  the echo back itself so that the protocol layer is the same as with the cable. Needs the Deep OBD
+  firmware 0.3 or newer.
 - Jobs cannot change the adapter: internal telegrams that write its settings are refused.
 - There is no ignition line over Bluetooth: Tool32 shows the ignition as unknown.
 
@@ -70,7 +75,7 @@ and a slow module a read may take longer than 125 ms, then the rate is a bit low
 
 ## Limits
 
-- Only BMW-FAST (concept 0x010F) at 115200 baud. The other K-line rates (DS2, KWP2000\*) need the
-  adapter's own telegram format, not ported yet; D-CAN and ENET are not supported yet.
+- BMW-FAST (concept 0x010F) at 115200 baud and DS2 (0x0006) at 9600 baud. DS1, KWP2000\*, D-CAN
+  and ENET are not supported yet. The frequent mode of DS2 is not ported (no SGBD read so far needs it).
 - Bluetooth LE and Wi-Fi adapters are not supported yet.
 - The "escape mode" of some car radios (MTC) is not used.
