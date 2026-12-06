@@ -6,6 +6,8 @@ package io.github.jonathangtd.bimmerdata.ediabas
 import io.github.jonathangtd.bimmerdata.ediabas.EdInterfaceObdTest.Companion.bytes
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Test
 
 class SafetyGuardTest {
@@ -82,5 +84,29 @@ class SafetyGuardTest {
             assertNull(guard.checkDs2Telegram(bytes(data)), data)
         }
         assertNull(SafetyGuard(allowDangerous = true).checkDs2Telegram(bytes("80 05 02 01")))
+    }
+
+    @Test
+    fun `the coding permission lets only the coding writes through, for one block of code`() {
+        val kombiWrite = bytes("80 0B 09 01 0A 14 B8 2D 80 70")
+        val emsWrite = bytes("B8 13 F7 05 3B 88 01 02 35")
+        assertNotNull(guard.checkDs2Telegram(kombiWrite))
+        assertNotNull(guard.checkDs2Telegram(emsWrite))
+        guard.withCodingWrite {
+            assertTrue(guard.codingWrite)
+            assertNull(guard.checkDs2Telegram(kombiWrite), "DS2 coding write")
+            assertNull(guard.checkDs2Telegram(emsWrite), "KWP 3B on DS2")
+            assertNull(guard.checkBmwFastTelegram(tel("2E 30 00 01")), "KWP 2E")
+            // everything else stays blocked
+            for (data in listOf("34 00 00 00 00 10", "36 01 02 03", "3D 00 10 00 01 FF", "27 01", "10 85")) {
+                assertNotNull(guard.checkBmwFastTelegram(tel(data)), data)
+            }
+            assertNotNull(guard.checkDs2Telegram(bytes("80 08 07 00 3F E9 02 00")), "DS2 memory write")
+            assertNotNull(guard.checkDs2Telegram(bytes("80 05 02 00")), "DS2 counter reset")
+        }
+        assertFalse(guard.codingWrite)
+        assertNotNull(guard.checkDs2Telegram(kombiWrite), "blocked again after the job")
+        runCatching { guard.withCodingWrite { error("job failed") } }
+        assertFalse(guard.codingWrite, "dropped when the job fails too")
     }
 }

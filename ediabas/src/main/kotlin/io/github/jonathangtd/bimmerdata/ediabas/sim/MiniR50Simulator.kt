@@ -16,7 +16,9 @@ import io.github.jonathangtd.bimmerdata.ediabas.SerialPort
  *   `17` and `12` the fault memory ([faults]: code and status, made-up environment and freeze frame).
  * - KOMBIR50, classic DS2: request `80 len command data xor` (len = whole telegram), answer
  *   `80 len A0 data xor`. `00` identification, `06` memory read ([memory]: the fuel levers at
- *   0x3FE9 / 0x3FEB, 1/100 litre), `0B` status records ([statusRecords]).
+ *   0x3FE9 / 0x3FEB, 1/100 litre), `0B` status records ([statusRecords]), `08` / `09` coding
+ *   block read / write ([codingBlocks]).
+ * - EMS2K coding: `1A 88` / `3B 88` read and write the configuration bytes ([emsConfig]).
  *
  * The record contents are made up (plausible values: coolant 90 °C, 25 + 15 litres...), not
  * taken from a car. Unknown requests get a negative answer, never silence.
@@ -37,6 +39,9 @@ class MiniR50Simulator {
     /** EMS2K identification record after `5A 80`. */
     var ident: ByteArray = ByteArray(40) { (0x30 + it % 10).toByte() }
 
+    /** EMS2K configuration bytes (coding block 0x88: `1A 88` reads them, `3B 88` writes them). */
+    var emsConfig: ByteArray = record(0x41, 0x10, 0x51)
+
     /** EMS2K fault memory: DTC (2 bytes) to status byte. */
     val faults: MutableMap<Int, Int> = linkedMapOf(0x0130 to 0xE0)
 
@@ -51,6 +56,15 @@ class MiniR50Simulator {
     val statusRecords: MutableMap<Int, ByteArray> = HashMap<Int, ByteArray>().apply {
         // STATUS_ANALOG: A/D words of the fuel senders 2 and 1, ambient temperature, ...
         put(0x0A, ByteArray(30) { (it * 5 + 1).toByte() })
+    }
+
+    /**
+     * KOMBIR50 coding blocks (`08 block` reads one: answer `A0 block data`; `09 block data` writes
+     * one) -> block contents. Made-up contents; tests set the blocks of the coding data they use.
+     */
+    val codingBlocks: MutableMap<Int, ByteArray> = HashMap<Int, ByteArray>().apply {
+        put(1, record(0x8A, 0x14, 0xB8, 0x2D, 0x80, 0x70))
+        put(12, ByteArray(22) { (0x10 + it).toByte() })
     }
 
     /** KOMBIR50 identification after `A0`. */
@@ -74,7 +88,17 @@ class MiniR50Simulator {
         val data = r.copyOfRange(5, r.size - 1)
         val answer: ByteArray? = when (service) {
             0x21 -> localIds[data.firstOrNull()?.toInt()?.and(0xFF) ?: -1]?.let { byteArrayOf(0x61, data[0]) + it }
-            0x1A -> if (data.firstOrNull()?.toInt()?.and(0xFF) == 0x80) byteArrayOf(0x5A, 0x80.toByte()) + ident else null
+            0x1A -> when (data.firstOrNull()?.toInt()?.and(0xFF)) {
+                0x80 -> byteArrayOf(0x5A, 0x80.toByte()) + ident
+                EmsConfigId -> byteArrayOf(0x5A, EmsConfigId.toByte()) + emsConfig
+                else -> null
+            }
+            0x3B -> if (data.size >= 2 && (data[0].toInt() and 0xFF) == EmsConfigId) {
+                emsConfig = data.copyOfRange(1, data.size)
+                byteArrayOf(0x7B, EmsConfigId.toByte())
+            } else {
+                null
+            }
             0x18 -> {
                 val out = ArrayList<Byte>()
                 out += 0x58
@@ -119,6 +143,13 @@ class MiniR50Simulator {
                 null
             }
             0x0B -> data.firstOrNull()?.let { statusRecords[it.toInt() and 0xFF] }
+            0x08 -> data.firstOrNull()?.let { block -> codingBlocks[block.toInt() and 0xFF]?.let { byteArrayOf(block) + it } }
+            0x09 -> if (data.size >= 2) {
+                codingBlocks[data[0].toInt() and 0xFF] = data.copyOfRange(1, data.size)
+                ByteArray(0)
+            } else {
+                null
+            }
             0x9F -> ByteArray(0)
             else -> null
         }
@@ -152,6 +183,7 @@ class MiniR50Simulator {
         const val EmsSource = 0xF7
         const val EmsTester = 0x13
         const val KombiAddress = 0x80
+        const val EmsConfigId = 0x88
         const val DS2Ok = 0xA0
         const val DS2Rejected = 0xA2
 

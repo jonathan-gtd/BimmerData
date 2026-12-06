@@ -71,6 +71,14 @@ class CableAccess internal constructor(
         return ediabas.resultSets ?: emptyList()
     }
 
+    /** Runs [job] of [sgbd] with one binary argument (e.g. the coding data buffer); like [executeJob]. */
+    fun executeJob(sgbd: String, job: String, binary: ByteArray): List<Map<String, ResultData>> {
+        selectSgbd(sgbd)
+        ediabas.argBinary = binary
+        ediabas.executeJob(job)
+        return ediabas.resultSets ?: emptyList()
+    }
+
     /** Identifies the variant of a group file with the ECU; returns the variant file name ("msv70.prg"). */
     fun resolveGroup(group: String): String {
         touched += EdiabasMeasurementCatalog.normalize(group)
