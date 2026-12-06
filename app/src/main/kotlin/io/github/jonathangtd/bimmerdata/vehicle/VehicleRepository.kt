@@ -325,7 +325,7 @@ class VehicleRepository private constructor(context: Context) : DetectedEcuSourc
             val tables = withContext(Dispatchers.IO) { tables() }
             val known = _state.value.garage.let { g -> listOfNotNull(g.current?.seriesSgbd) + g.vehicles.mapNotNull { it.seriesSgbd } }
             val candidates = (known + tables.vehicleSgbds).distinct().filter { tables.hasJob(it, "C_FG_LESEN_FUNKTIONAL") }.take(3)
-            val runner = live.jobRunner("Profiles")
+            val runner = live.jobRunner("Profiles", connectIfNeeded = false)
             for (sgbd in candidates) {
                 val out = runCatching { runner.run(sgbd, "C_FG_LESEN_FUNKTIONAL") }.getOrNull() ?: continue
                 val vin = out.sets.mapNotNull { set -> (set["FG_NR"]?.opData as? String)?.trim()?.uppercase(Locale.ROOT)?.takeIf { ShortVinPattern.matches(it) } }
@@ -348,7 +348,7 @@ class VehicleRepository private constructor(context: Context) : DetectedEcuSourc
         if (!mutex.tryLock()) return emptyList()
         try {
             val tables = withContext(Dispatchers.IO) { tables() }
-            val runner = live.jobRunner("Profiles")
+            val runner = live.jobRunner("Profiles", connectIfNeeded = false)
             return sgbds.filter { sgbd ->
                 tables.prgExists(sgbd) && tables.hasJob(sgbd, "IDENT") &&
                     runCatching { runner.run(sgbd, "IDENT").noResponse }.getOrDefault(false)

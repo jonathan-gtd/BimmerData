@@ -77,4 +77,11 @@ interface SerialPort : Closeable {
 
     /** Wakes up a blocked [read] (it then returns 0). Optional: [EdInterfaceObd] also polls. */
     fun cancelRead() {}
+
+    /**
+     * The user disconnected: stops the port for good, from any thread. Wakes up a blocked read
+     * or connect, and every later [open] fails. Default: [cancelRead] (ports that never block
+     * long). A port is not used again after this: a new connection makes a new port.
+     */
+    fun abort() = cancelRead()
 }

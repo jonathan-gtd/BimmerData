@@ -165,6 +165,11 @@ class DeepObdPort(
 
     override fun cancelRead() = link.cancelRead()
 
+    override fun abort() {
+        info = null
+        link.abort()
+    }
+
     // ---- adapter settings (call between jobs: on the thread that owns the interface) ----
 
     /** Reads the CAN mode again and updates [info]. */
