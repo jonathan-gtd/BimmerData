@@ -82,7 +82,33 @@ DS1, KWP2000\* and D-CAN are planned.
    N times and shows average, min and max time.
 
 Safety: the interface refuses flashing, coding writes, security access and the programming
-session before anything is sent to the car. Fault memory clear is allowed.
+session before anything is sent to the car. Fault memory clear is allowed. Coding writes only go
+through the Coding screen (below), one confirmed block at a time.
+
+## Coding
+
+**Settings › Tools › Coding**, or **Coding** in the ⋮ menu of an ECU: the coding of the ECUs the
+way NCS Expert does it, shown like NcsDummy (every parameter by name, with its value). For the
+E-series and first MINI ECUs that NCS Expert codes with C_C_LESEN / C_C_AUFTRAG (DS2, KWP2000 on
+the K-line), checked against the MINI R50 instrument cluster and engine files in simulation.
+
+1. **Import NCS data**: the `DATEN` folder of NCS Expert (one sub-folder per chassis group), or
+   the `daten` folder of an SP-Daten chassis (e.g. `R50/daten`). Only the tables, the `*.Cxx`
+   coding data and the keyword tables are copied. NcsDummy's `Translations.csv` put in that folder
+   gives the English names. The coding jobs run on the EDIABAS ECU files (Tool32 import).
+2. The chassis follows the car's series (E90 → E89, R53 → R50); the codable ECUs of the chassis
+   are listed, those of the car first.
+3. **Read coding**: IDENT gives the coding index, which picks the coding data file
+   (`KMB_R50.C11`: index 0x11); every block is read and every parameter shown with its value.
+   Each read is saved as a backup (per car and ECU, never deleted by the app).
+4. Tap a parameter to pick another value (or type a number for a numeric one), then **Write**:
+   the changes are listed for confirmation. Before writing, the coding index and each block are
+   read again (they must not have changed); each block is written whole and read back, and only
+   the bits of the parameters may change. Manufacturer and reserved data are never written.
+5. **Backups**: compare a backup with the ECU, or restore it (same coding data file only).
+
+Not done: coding from the vehicle order (FA, the "code to factory settings" of NCS Expert), ZCS,
+ECUs with free addressing (read only), and the D-CAN / UDS ECUs (E-Sys, PSdZData).
 
 ## Cars
 
@@ -223,7 +249,8 @@ Requirements: JDK 21 and the Android SDK (`ANDROID_HOME` set).
 ```
 
 Tests that need real ECU files read them from `BIMMERDATA_ECU_DIR` (your own `EDIABAS\Ecu`
-folder) and are skipped when it is not set.
+folder), the coding tests also need `BIMMERDATA_NCS_DIR` (NCS Expert `DATEN` or SP-Daten `daten`
+folders); they are skipped when these are not set.
 
 Release APK (signed when `~/.config/bimmerdata/release.properties` exists, with `storeFile`,
 `storePassword`, `keyAlias`, `keyPassword`; or the `BIMMERDATA_KEYSTORE`,
