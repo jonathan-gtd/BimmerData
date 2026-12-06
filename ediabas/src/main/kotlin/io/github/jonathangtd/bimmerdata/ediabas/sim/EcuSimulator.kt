@@ -67,6 +67,9 @@ class EcuSimulator(
         dynamicEntries = null
     }
 
+    /** Coding data sets (KWP2000 common identifiers 0x3000-0x3EFF, `22` / `2E`) -> contents. */
+    val codingData: MutableMap<Int, ByteArray> = java.util.concurrent.ConcurrentHashMap()
+
     fun respond(request: ByteArray): ByteArray? {
         if (silent) return null
         val tel = BmwFast.parse(request) ?: return null
@@ -137,8 +140,19 @@ class EcuSimulator(
                     bytes(0x61, id) + ByteArray(8) { (0x40 + it * 3).toByte() }
                 }
             }
-            0x22 -> { // readDataByCommonIdentifier
-                bytes(0x62) + req.copyOfRange(1, minOf(3, req.size)) + bytes(0x12, 0x34, 0x56, 0x78)
+            0x22 -> { // readDataByCommonIdentifier (coding data sets 0x3000-0x3EFF from codingData)
+                val cid = if (req.size >= 3) ((req[1].toInt() and 0xFF) shl 8) or (req[2].toInt() and 0xFF) else -1
+                codingData[cid]?.let { bytes(0x62) + req.copyOfRange(1, 3) + it }
+                    ?: (bytes(0x62) + req.copyOfRange(1, minOf(3, req.size)) + bytes(0x12, 0x34, 0x56, 0x78))
+            }
+            0x2E -> { // writeDataByCommonIdentifier: coding data sets only
+                val cid = if (req.size >= 4) ((req[1].toInt() and 0xFF) shl 8) or (req[2].toInt() and 0xFF) else -1
+                if (cid in codingData) {
+                    codingData[cid] = req.copyOfRange(3, req.size)
+                    bytes(0x6E) + req.copyOfRange(1, 3)
+                } else {
+                    bytes(0x7F, 0x2E, 0x31) // requestOutOfRange
+                }
             }
             0x10 -> bytes(0x50, if (req.size > 1) req[1].toInt() and 0xFF else 0x81)
             0x3E -> bytes(0x7E)
