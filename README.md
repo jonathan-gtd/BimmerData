@@ -8,7 +8,8 @@ Deep OBD do, so it works with any car those files describe. **ECU files are not 
 each user imports their own `EDIABAS\Ecu` folder.
 
 > Status: early development. A "mini Tool32" screen runs any job of any imported SGBD over a
-> K+DCAN cable (BMW-FAST on K-line) or against a built-in simulated ECU.
+> K+DCAN cable or a Deep OBD Bluetooth adapter (BMW-FAST or DS2 on the K-line) or against a
+> built-in simulated ECU.
 
 ## Screenshots
 
@@ -63,7 +64,10 @@ Then: **Settings › Tools › Tool32 › Import** to import your own `EDIABAS\E
   [replacement firmware](https://github.com/uholeschak/ediabaslib/blob/master/docs/Replacement_firmware_for_ELM327.md)),
   Bluetooth classic. See [docs/BLUETOOTH.md](docs/BLUETOOTH.md).
 
-Supported EDIABAS concepts so far: BMW-FAST (0x010F). DS2, KWP2000\* and D-CAN are planned.
+Supported EDIABAS concepts so far: BMW-FAST (0x010F) and DS2 (0x0006: 9600 baud 8E1, XOR checksum,
+older cars such as the MINI R50/R53, E36, E38, E39, E46, E53). DS2 is checked against the real
+EMS2K (MINI engine) and KOMBIR50 (MINI instrument cluster) files in simulation, not yet on a car.
+DS1, KWP2000\* and D-CAN are planned.
 
 ## Mini Tool32
 
