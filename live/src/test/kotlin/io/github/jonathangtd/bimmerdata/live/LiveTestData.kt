@@ -8,7 +8,8 @@ import java.io.File
 import java.nio.charset.Charset
 
 /**
- * The user's own EDIABAS ECU folder (BIMMERDATA_ECU_DIR) and Tool32 traces (BIMMERDATA_TRACE_DIR);
+ * The user's own EDIABAS ECU folder (BIMMERDATA_ECU_DIR), NCS Expert data (BIMMERDATA_NCS_DIR) and
+ * Tool32 traces (BIMMERDATA_TRACE_DIR);
  * tests needing them are skipped otherwise. Nothing from there is ever committed.
  */
 object LiveTestData {
@@ -18,6 +19,26 @@ object LiveTestData {
         val file = File(dir!!)
         assumeTrue(file.isDirectory, "$dir is not a directory")
         assumeTrue(file.listFiles()?.any { it.name.equals("msv70.prg", true) } == true, "MSV70.PRG not found")
+        return file
+    }
+
+    /** The ECU folder, when it holds every file of [names] (any case); skips the test otherwise. */
+    fun ecuDirWith(vararg names: String): File {
+        val dir = System.getenv("BIMMERDATA_ECU_DIR")
+        assumeTrue(dir != null, "BIMMERDATA_ECU_DIR not set")
+        val file = File(dir!!)
+        assumeTrue(file.isDirectory, "$dir is not a directory")
+        val present = file.listFiles()?.map { it.name.lowercase() }.orEmpty().toSet()
+        assumeTrue(names.all { it.lowercase() in present }, "${names.joinToString()} needed in $dir")
+        return file
+    }
+
+    /** NCS Expert data (a DATEN folder, an SP-Daten daten folder, or a folder holding several): BIMMERDATA_NCS_DIR. */
+    fun ncsDir(): File {
+        val dir = System.getenv("BIMMERDATA_NCS_DIR")
+        assumeTrue(dir != null, "BIMMERDATA_NCS_DIR not set")
+        val file = File(dir!!)
+        assumeTrue(file.isDirectory, "$dir is not a directory")
         return file
     }
 

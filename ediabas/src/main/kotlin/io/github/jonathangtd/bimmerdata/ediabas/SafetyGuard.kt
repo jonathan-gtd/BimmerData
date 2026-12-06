@@ -16,13 +16,32 @@ package io.github.jonathangtd.bimmerdata.ediabas
  *
  * Reading, fault memory clear (0x14), dynamic record definition (0x2C), routines (0x31) and
  * actuator control (0x30) stay allowed. DS2 telegrams: see [checkDs2Telegram].
+ *
+ * [codingWrite] lets the coding data writes through (KWP 0x2E / 0x3B, DS2 command 0x09) for the
+ * time of one coding job, after the user confirmed it; flashing, memory writes, security access,
+ * the programming session and the other DS2 writes stay blocked.
  */
 class SafetyGuard(@Volatile var allowDangerous: Boolean = false) {
+
+    /** Set by the coding screen around one coding write job only (see [withCodingWrite]). */
+    @Volatile var codingWrite: Boolean = false
+        private set
+
+    /** Runs [block] with the coding data writes allowed, and blocks them again afterwards. */
+    fun <T> withCodingWrite(block: () -> T): T {
+        codingWrite = true
+        try {
+            return block()
+        } finally {
+            codingWrite = false
+        }
+    }
 
     /** Returns null if the KWP2000 service payload ([data] starts with the service id) may be sent, else the reason. */
     fun checkKwpService(data: ByteArray, offset: Int = 0, length: Int = data.size - offset): String? {
         if (allowDangerous || length <= 0) return null
         val sid = data[offset].toInt() and 0xFF
+        if (codingWrite && (sid == 0x2E || sid == 0x3B)) return null
         val reason = when (sid) {
             0x34 -> "requestDownload (flash)"
             0x35 -> "requestUpload (flash)"
@@ -73,12 +92,16 @@ class SafetyGuard(@Volatile var allowDangerous: Boolean = false) {
         val total = telegram[1].toInt() and 0xFF
         if (total == length || total == length + 1) {
             val cmd = telegram[2].toInt() and 0xFF
+            if (codingWrite && cmd == Ds2CodingWrite) return null
             Ds2WriteCommands[cmd]?.let { return String.format("DS2 command 0x%02X %s blocked by SafetyGuard", cmd, it) }
         }
         return null
     }
 
     companion object {
+        /** DS2 coding data write (C_C_AUFTRAG of the DS2 SGBDs). */
+        const val Ds2CodingWrite = 0x09
+
         /**
          * Classic DS2 commands that write to the ECU, as sent by the SGBD jobs that write (seen in
          * the MINI R50 instrument cluster KOMBIR50: GWSZ_RESET, C_FG_AUFTRAG, GWSZ_OFFSET_SCHREIBEN,

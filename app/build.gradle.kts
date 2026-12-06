@@ -120,6 +120,7 @@ tasks.withType<Test>().configureEach {
     maxParallelForks = (Runtime.getRuntime().availableProcessors() / 4).coerceIn(1, 6)
     // Optional: the user's own EDIABAS ECU folder, for tests that need real .PRG files.
     System.getenv("BIMMERDATA_ECU_DIR")?.let { environment("BIMMERDATA_ECU_DIR", it) }
+    System.getenv("BIMMERDATA_NCS_DIR")?.let { environment("BIMMERDATA_NCS_DIR", it) }
     // Robolectric reaches into FileDescriptor internals (shared memory of recent Android SDKs)
     jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED", "--add-opens=java.base/jdk.internal.access=ALL-UNNAMED", "--add-opens=java.base/java.io=ALL-UNNAMED")
     // ScreenshotTest writes its PNGs there (default: app/build/screenshots)

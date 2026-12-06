@@ -27,6 +27,7 @@ tasks.test {
     useJUnitPlatform()
     maxParallelForks = (Runtime.getRuntime().availableProcessors() / 4).coerceIn(1, 6)
     System.getenv("BIMMERDATA_ECU_DIR")?.let { environment("BIMMERDATA_ECU_DIR", it) }
+    System.getenv("BIMMERDATA_NCS_DIR")?.let { environment("BIMMERDATA_NCS_DIR", it) }
     System.getenv("BIMMERDATA_TRACE_DIR")?.let { environment("BIMMERDATA_TRACE_DIR", it) }
     // Optional end-to-end export test against a real Telegraf listener (deploy/telegraf/)
     System.getenv("BIMMERDATA_TELEGRAF_URL")?.let { environment("BIMMERDATA_TELEGRAF_URL", it) }
@@ -47,6 +48,7 @@ tasks.register<JavaExec>("translationTemplate") {
     mainClass.set("io.github.jonathangtd.bimmerdata.live.i18n.TranslationTemplateToolKt")
     workingDir = rootDir
     System.getenv("BIMMERDATA_ECU_DIR")?.let { environment("BIMMERDATA_ECU_DIR", it) }
+    System.getenv("BIMMERDATA_NCS_DIR")?.let { environment("BIMMERDATA_NCS_DIR", it) }
     val names = listOf("sgbd", "lang", "merge", "out", "ecuDir")
     args = names.mapNotNull { n -> project.findProperty(n)?.toString()?.let { "$n=$it" } } + "rootDir=${rootDir.path}"
 }
