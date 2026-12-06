@@ -18,7 +18,7 @@
     <string name="coding_read_again">Read again</string>
     <string name="coding_identifying">Identification…</string>
     <string name="coding_reading">Reading…</string>
-    <string name="coding_writing">Writing…</string>
+    <string name="coding_writing">Writing… do not unplug, keep the ignition on</string>
     <string name="coding_identity">Coding index %1$s · %2$s · %3$s</string>
     <string name="coding_block_errors">Blocks not read: %1$s</string>
     <string name="coding_tab_params">Parameters</string>
@@ -37,7 +37,7 @@
     <string name="coding_number_invalid">Not possible for this parameter</string>
     <string name="coding_ok">OK</string>
     <string name="coding_confirm_title">Write the coding of %1$s?</string>
-    <string name="coding_confirm_text">Ignition on, engine off, battery charged, nothing else connected to the car. The data read just now is saved first; each block is read again before and after the write.</string>
+    <string name="coding_confirm_text">Ignition on, engine off, battery charged, nothing else connected to the car. The live reading stops during the write, which cannot be interrupted. The data read just now is saved first; each block is read again before and after the write.</string>
     <string name="coding_confirm_blocks">Blocks written: %1$s</string>
     <string name="coding_restore_title">Restore the backup of %1$s?</string>
     <string name="coding_restore_nothing">The ECU already has this coding.</string>

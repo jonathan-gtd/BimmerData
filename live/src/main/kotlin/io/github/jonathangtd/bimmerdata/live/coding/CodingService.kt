@@ -5,10 +5,13 @@ package io.github.jonathangtd.bimmerdata.live.coding
 
 import io.github.jonathangtd.bimmerdata.ediabas.EdInterfaceObd
 import io.github.jonathangtd.bimmerdata.ediabas.ResultData
+import io.github.jonathangtd.bimmerdata.ediabas.SafetyGuard
 import io.github.jonathangtd.bimmerdata.live.CableAccess
 import io.github.jonathangtd.bimmerdata.live.CableExecutor
 import io.github.jonathangtd.bimmerdata.live.vehicle.EdiabasJobRunner
 import io.github.jonathangtd.bimmerdata.live.vehicle.UserConfirmation
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -62,8 +65,20 @@ class CodingRead(
     val complete: Boolean get() = errors.isEmpty() && module.blocks.all { it.key in blocks }
 }
 
+/** IDENT, then the coding data of the index found, then every block: one operation on the cable. */
+data class IdentifiedRead(val identity: CodingIdentity, val module: CodingModule?, val read: CodingRead?, val problem: String? = null)
+
 /** Result of writing one block. */
 data class BlockWrite(val block: CodingBlock, val ok: Boolean, val message: String)
+
+/**
+ * Result of a write: the blocks written (stops at the first failure), and the whole coding read
+ * again at the end ([after], null when that read failed), so the screen always shows the ECU as
+ * it is. [refused]: nothing was sent (checks before writing).
+ */
+data class WriteReport(val blocks: List<BlockWrite>, val after: CodingRead?, val refused: String? = null) {
+    val ok: Boolean get() = refused == null && blocks.isNotEmpty() && blocks.all { it.ok }
+}
 
 class CodingRefused(message: String) : Exception(message)
 
@@ -124,75 +139,147 @@ class CodingPlan private constructor(val module: CodingModule, val changes: List
 /**
  * Reads and writes the coding data of one ECU on the shared cable, the way NCS Expert does it for
  * the DS2 / KWP2000 ECUs of the E-series and the first MINI: IDENT gives the coding index (which
- * `*.Cxx` file describes the data), C_C_LESEN reads a block, C_C_AUFTRAG writes one and reads it
- * back. Writes go through the SafetyGuard's coding permission for the time of the job only; every
- * written block is read again and compared on the parameter bits.
+ * `*.Cxx` file describes the data), C_C_LESEN reads a block, C_C_AUFTRAG writes one.
+ *
+ * Reliability rules:
+ * - a read and a write are each ONE operation on the cable: the live reading stops for their whole
+ *   duration, nothing else goes on the line between their telegrams;
+ * - every block is read twice and the two reads must agree (else read again, [ReadAttempts] times);
+ * - a write cannot be cancelled once started (leaving the screen does not stop it half way);
+ * - before writing: ignition not off, same coding index, every block still as read;
+ * - each block is written whole (with the SafetyGuard's coding permission for that job only),
+ *   read back and compared on the parameter bits. When the write job fails, the block is read to
+ *   know what the ECU holds: the new data (done), the old data (written once more), anything else
+ *   (stop: restore the backup);
+ * - the whole coding is read again at the end.
  */
 class CodingService(private val cable: CableExecutor, private val label: String = "Coding") {
 
-    suspend fun identify(sgbd: String): CodingIdentity = cable.exclusive("$label: ${name(sgbd)} IDENT") { a ->
-        try {
-            val sets = a.executeJob(sgbd, "IDENT").drop(1)
-            val values = sets.flatMap { set -> set.entries.filter { !it.key.startsWith("_") }.map { it.key to show(it.value) } }
-            val status = sets.lastOrNull()?.get("JOB_STATUS")?.opData as? String
-            val index = sets.firstNotNullOfOrNull { it["ID_COD_INDEX"]?.opData }?.let(::toInt)
-            CodingIdentity(index, values, if (status != null && status != "OKAY") status else null)
-        } catch (e: Exception) {
-            CodingIdentity(null, emptyList(), EdiabasJobRunner.describe(e))
+    /** IDENT only (one operation). */
+    suspend fun identify(sgbd: String): CodingIdentity = cable.exclusive("$label: ${name(sgbd)} IDENT") { a -> identify(a, sgbd) }
+
+    /** IDENT, the coding data of the index ([moduleFor], null: no data file), every block: one operation. */
+    suspend fun identifyAndRead(sgbd: String, moduleFor: (Int) -> CodingModule?): IdentifiedRead =
+        cable.exclusive("$label: ${name(sgbd)} read coding") { a ->
+            val ident = identify(a, sgbd)
+            val index = ident.codingIndex ?: return@exclusive IdentifiedRead(ident, null, null, "no coding index: ${ident.error ?: "IDENT gave no ID_COD_INDEX"}")
+            val module = try {
+                moduleFor(index)
+            } catch (e: Exception) {
+                return@exclusive IdentifiedRead(ident, null, null, e.message ?: e.javaClass.simpleName)
+            } ?: return@exclusive IdentifiedRead(ident, null, null, null)
+            IdentifiedRead(ident, module, readAll(a, sgbd, module))
+        }
+
+    /** Reads every block of [module] (one operation); a block that fails is reported in [CodingRead.errors]. */
+    suspend fun read(sgbd: String, module: CodingModule): CodingRead =
+        cable.exclusive("$label: ${name(sgbd)} read coding") { a -> readAll(a, sgbd, module) }
+
+    /** Writes [plan] after the user's [confirmation]: one operation that cannot be cancelled (see the class). */
+    suspend fun write(sgbd: String, plan: CodingPlan, confirmation: UserConfirmation, expectedIndex: Int): WriteReport {
+        require(confirmation.action.isNotEmpty())
+        if (plan.isEmpty) return WriteReport(emptyList(), null, "nothing to write")
+        return withContext(NonCancellable) {
+            cable.exclusive("$label: ${name(sgbd)} write coding") { a -> writeAll(a, sgbd, plan, expectedIndex) }
         }
     }
 
-    /** Reads every block of [module]; a block that fails is reported in [CodingRead.errors]. */
-    suspend fun read(sgbd: String, module: CodingModule): CodingRead {
+    // ---------------------------------------------------------------- on the cable (engine thread)
+
+    private fun identify(a: CableAccess, sgbd: String): CodingIdentity = try {
+        val sets = a.executeJob(sgbd, "IDENT").drop(1)
+        val values = sets.flatMap { set -> set.entries.filter { !it.key.startsWith("_") }.map { it.key to show(it.value) } }
+        val status = sets.lastOrNull()?.get("JOB_STATUS")?.opData as? String
+        val index = if (status == null || status == "OKAY") sets.firstNotNullOfOrNull { it["ID_COD_INDEX"]?.opData }?.let(::toInt) else null
+        CodingIdentity(index, values, if (status != null && status != "OKAY") status else null)
+    } catch (e: Exception) {
+        CodingIdentity(null, emptyList(), EdiabasJobRunner.describe(e))
+    }
+
+    private fun readAll(a: CableAccess, sgbd: String, module: CodingModule): CodingRead {
         val blocks = LinkedHashMap<String, ByteArray>()
         val errors = LinkedHashMap<String, String>()
         for (block in module.blocks) {
-            val result = cable.exclusive("$label: ${name(sgbd)} C_C_LESEN ${block.name}") { a -> readBlock(a, sgbd, module, block) }
-            result.first?.let { blocks[block.key] = it }
-            result.second?.let { errors[block.key] = it }
+            if (a.aborted) {
+                errors[block.key] = "cancelled"
+                continue
+            }
+            val (data, error) = readBlockChecked(a, sgbd, module, block)
+            data?.let { blocks[block.key] = it }
+            error?.let { errors[block.key] = it }
         }
         return CodingRead(module, blocks, errors)
     }
 
-    /**
-     * Writes [plan] after the user's [confirmation]: checks the coding index again, reads each
-     * block again (it must still be the one shown), writes it (C_C_AUFTRAG), reads it back and
-     * compares the parameter bits. Stops at the first failure.
-     */
-    suspend fun write(sgbd: String, plan: CodingPlan, confirmation: UserConfirmation, expectedIndex: Int): List<BlockWrite> {
-        require(confirmation.action.isNotEmpty())
-        val ident = identify(sgbd)
-        if (ident.codingIndex != expectedIndex) {
-            throw CodingRefused("coding index ${ident.codingIndex?.let { "%02X".format(it) } ?: "?"} instead of %02X".format(expectedIndex))
-        }
-        val out = ArrayList<BlockWrite>()
-        val module = plan.module
-        for (change in plan.changes) {
-            val block = change.block
-            val index = module.blocks.indexOf(block)
-            val mask = CodingPlan.parameterMask(module, index)
-            val result = cable.exclusive("$label: ${name(sgbd)} C_C_AUFTRAG ${block.name}") { a ->
-                val (now, readError) = readBlock(a, sgbd, module, block)
-                if (now == null) return@exclusive BlockWrite(block, false, "read before writing failed: $readError")
-                if (!now.contentEquals(change.before)) return@exclusive BlockWrite(block, false, "the ECU data changed since it was read: read it again")
-                val guard = (a.iface as? EdInterfaceObd)?.safetyGuard
-                val status = try {
-                    val run = { a.executeJob(sgbd, "C_C_AUFTRAG", CodingBuffer.build(module, block, change.after)).drop(1) }
-                    val sets = guard?.withCodingWrite(run) ?: run()
-                    sets.lastOrNull()?.get("JOB_STATUS")?.opData as? String
-                } catch (e: Exception) {
-                    return@exclusive BlockWrite(block, false, "write failed: ${EdiabasJobRunner.describe(e)}")
-                }
-                if (status != "OKAY") return@exclusive BlockWrite(block, false, "write: ${status ?: "no status"}")
-                val (back, backError) = readBlock(a, sgbd, module, block)
-                if (back == null) return@exclusive BlockWrite(block, false, "written, read back failed: $backError")
-                val same = back.indices.all { i -> (back[i].toInt() and mask[i].toInt()) == (change.after[i].toInt() and mask[i].toInt()) }
-                if (!same) BlockWrite(block, false, "written, but the read back differs: ${back.hex()}") else BlockWrite(block, true, "OK")
+    /** One block read twice, the two reads agreeing; [ReadAttempts] tries. */
+    private fun readBlockChecked(a: CableAccess, sgbd: String, module: CodingModule, block: CodingBlock): Pair<ByteArray?, String?> {
+        var last = "not read"
+        repeat(ReadAttempts) {
+            val (first, e1) = readBlock(a, sgbd, module, block)
+            if (first == null) {
+                last = e1 ?: "not read"
+                return@repeat
             }
+            val (second, e2) = readBlock(a, sgbd, module, block)
+            if (second == null) {
+                last = e2 ?: "not read"
+                return@repeat
+            }
+            if (first.contentEquals(second)) return first to null
+            last = "two reads differ (${first.hex()} / ${second.hex()})"
+        }
+        return null to last
+    }
+
+    private fun writeAll(a: CableAccess, sgbd: String, plan: CodingPlan, expectedIndex: Int): WriteReport {
+        val module = plan.module
+        val obd = a.iface as? EdInterfaceObd
+        if (obd?.readIgnitionLine() == false) return WriteReport(emptyList(), null, "ignition off: switch the ignition on")
+        val ident = identify(a, sgbd)
+        if (ident.codingIndex != expectedIndex) {
+            return WriteReport(emptyList(), null, "coding index ${ident.codingIndex?.let { "%02X".format(it) } ?: "? (${ident.error})"} instead of %02X: read again".format(expectedIndex))
+        }
+        // every block still as read, before writing anything
+        for (change in plan.changes) {
+            val (now, error) = readBlockChecked(a, sgbd, module, change.block)
+            if (now == null) return WriteReport(emptyList(), null, "${change.block.name}: read before writing failed ($error)")
+            if (!now.contentEquals(change.before)) return WriteReport(emptyList(), null, "${change.block.name}: the ECU data changed since it was read: read again")
+        }
+        val guard = obd?.safetyGuard
+        val out = ArrayList<BlockWrite>()
+        for (change in plan.changes) {
+            val result = writeBlock(a, sgbd, module, change, guard)
             out += result
             if (!result.ok) break
         }
-        return out
+        val after = readAll(a, sgbd, module)
+        return WriteReport(out, after)
+    }
+
+    private fun writeBlock(a: CableAccess, sgbd: String, module: CodingModule, change: CodingPlan.Change, guard: SafetyGuard?): BlockWrite {
+        val block = change.block
+        val mask = CodingPlan.parameterMask(module, module.blocks.indexOf(block))
+        fun written(data: ByteArray) = data.indices.all { i -> (data[i].toInt() and mask[i].toInt()) == (change.after[i].toInt() and mask[i].toInt()) }
+        var status = ""
+        for (attempt in 1..WriteAttempts) {
+            status = try {
+                val run = { a.executeJob(sgbd, "C_C_AUFTRAG", CodingBuffer.build(module, block, change.after)).drop(1) }
+                val sets = guard?.withCodingWrite(run) ?: run()
+                sets.lastOrNull()?.get("JOB_STATUS")?.opData as? String ?: "no status"
+            } catch (e: Exception) {
+                EdiabasJobRunner.describe(e)
+            }
+            // whatever the job said, what does the ECU hold now?
+            val (back, error) = readBlockChecked(a, sgbd, module, block)
+            when {
+                back == null -> return BlockWrite(block, false, "write: $status; read back failed ($error): state unknown, read again and restore the backup if needed")
+                written(back) -> return BlockWrite(block, true, if (status == "OKAY") "OK" else "OK (job: $status, data read back)")
+                back.contentEquals(change.before) && attempt < WriteAttempts -> Unit // not written: once more
+                back.contentEquals(change.before) -> return BlockWrite(block, false, "not written ($status): the ECU kept its data")
+                else -> return BlockWrite(block, false, "write: $status; the ECU holds ${back.hex()}: restore the backup")
+            }
+        }
+        return BlockWrite(block, false, status)
     }
 
     private fun readBlock(a: CableAccess, sgbd: String, module: CodingModule, block: CodingBlock): Pair<ByteArray?, String?> = try {
@@ -211,6 +298,9 @@ class CodingService(private val cable: CableExecutor, private val label: String 
     private fun name(sgbd: String) = sgbd.substringBeforeLast('.').uppercase(Locale.ROOT)
 
     companion object {
+        const val ReadAttempts = 3
+        const val WriteAttempts = 2
+
         internal fun toInt(v: Any?): Int? = when (v) {
             is Number -> v.toInt()
             is String -> v.trim().toIntOrNull() ?: v.trim().toIntOrNull(16)
