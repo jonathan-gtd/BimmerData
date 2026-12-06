@@ -4,6 +4,7 @@
 package io.github.jonathangtd.bimmerdata.ediabas.sim
 
 import io.github.jonathangtd.bimmerdata.ediabas.EdInterfaceBase
+import io.github.jonathangtd.bimmerdata.ediabas.EdInterfaceObd
 import io.github.jonathangtd.bimmerdata.ediabas.SerialPort
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -12,7 +13,7 @@ import kotlin.concurrent.withLock
 
 /**
  * A K+DCAN cable plugged into a simulated K-line, as a [SerialPort]: every written byte comes back
- * as echo (single-wire bus), and complete BMW-FAST requests with a valid checksum are answered by
+ * as echo (single-wire bus), and complete requests ([framing]: BMW-FAST or DS2) with a valid checksum are answered by
  * [responder] after a delay, at the line's byte rate. A functional request may get several
  * replies (one per ECU, see [VehicleSimulator.kLine]). With [realisticTiming] off every byte is
  * available immediately, which isolates the software cost for measurements.
@@ -25,12 +26,61 @@ class SimulatedKLine(
     var realisticTiming: Boolean = true,
     /** Baud rate the ECU talks at; requests sent at another rate are not understood. */
     var ecuBaudRate: Int = 115200,
+    /** How requests are cut out of the written bytes and checked. */
+    var framing: Framing = Framing.BmwFast,
 ) : SerialPort {
+
+    /** Telegram format of the requests on the line. */
+    sealed interface Framing {
+        /**
+         * Total length of the telegram (checksum included) starting at [head], null while more
+         * bytes are needed, 0 when [head] cannot start a telegram (the first byte is dropped).
+         */
+        fun length(head: ByteArray): Int?
+
+        /** True when the last byte is the right checksum. */
+        fun checksumOk(telegram: ByteArray): Boolean
+
+        /** BMW-FAST (KWP2000 with BMW header, additive checksum). */
+        data object BmwFast : Framing {
+            override fun length(head: ByteArray): Int? {
+                if (head.size < 4) return null
+                if ((head[0].toInt() and 0x80) != 0x80) return 0
+                val len = head[0].toInt() and 0x3F
+                if (len != 0) return len + 4
+                if (head[3].toInt() != 0) return (head[3].toInt() and 0xFF) + 5
+                if (head.size < 6) return null
+                return ((head[4].toInt() and 0xFF) shl 8) + (head[5].toInt() and 0xFF) + 7
+            }
+
+            override fun checksumOk(telegram: ByteArray): Boolean =
+                EdInterfaceBase.calcChecksumBmwFast(telegram, telegram.size - 1) == telegram.last()
+        }
+
+        /**
+         * DS2 (EDIABAS concept 6): XOR checksum, the length byte at [lengthOffset] gives the total
+         * length minus [lengthAdd] (classic DS2: offset 1, + 0; the KWP-style header of the MINI
+         * EMS2000: offset 3, + 5).
+         */
+        class Ds2(val lengthOffset: Int = 1, val lengthAdd: Int = 0) : Framing {
+            override fun length(head: ByteArray): Int? {
+                if (head.size <= lengthOffset) return null
+                val total = (head[lengthOffset].toInt() and 0xFF) + lengthAdd
+                return if (total < lengthOffset + 2) 0 else total
+            }
+
+            override fun checksumOk(telegram: ByteArray): Boolean =
+                EdInterfaceObd.calcChecksumXor(telegram, telegram.size - 1) == telegram.last()
+        }
+    }
 
     /** One ECU telegram, sent [delayMs] after the end of the request (or of the previous reply). */
     class Reply(val telegram: ByteArray, val delayMs: Int = DefaultP2Ms)
 
     override val name: String = "Simulated K-line"
+
+    /** Parity the ECU talks with (DS2: even); requests sent with another one are not understood. */
+    @Volatile var ecuParity: SerialPort.Parity = SerialPort.Parity.None
 
     /** DSR as reported by the cable: ignition on. */
     @Volatile var dsrState: Boolean = true
@@ -47,6 +97,8 @@ class SimulatedKLine(
     @Volatile var checksumErrors: Int = 0
         private set
     @Volatile var baudRate: Int = 9600
+        private set
+    @Volatile var parity: SerialPort.Parity = SerialPort.Parity.None
         private set
     @Volatile var dtr: Boolean = false
         private set
@@ -77,6 +129,7 @@ class SimulatedKLine(
     override fun setParameters(baudRate: Int, dataBits: Int, parity: SerialPort.Parity, stopBits: Int) {
         checkOpen()
         this.baudRate = baudRate
+        this.parity = parity
     }
 
     override fun write(data: ByteArray, offset: Int, length: Int) {
@@ -100,24 +153,22 @@ class SimulatedKLine(
 
     /** Extracts complete telegrams from the written bytes and schedules the ECU replies. */
     private fun assembleRequests() {
-        while (pending.size >= 4) {
+        while (pending.isNotEmpty()) {
             val head = ByteArray(minOf(pending.size, 6)) { pending[it] }
-            // BMW-FAST format byte: 0x80 | length (physical) or 0xC0 | length (functional address)
-            if ((head[0].toInt() and 0x80) != 0x80) { // not a BMW-FAST header: drop a byte
+            val length = framing.length(head) ?: return
+            if (length == 0) { // cannot start a telegram: drop a byte
                 pending.removeAt(0)
                 continue
             }
-            if ((head[0].toInt() and 0x3F) == 0 && head[3].toInt() == 0 && head.size < 6) return
-            val telLength = telLength(head)
-            if (pending.size < telLength + 1) return
-            val request = ByteArray(telLength + 1) { pending[it] }
-            repeat(telLength + 1) { pending.removeAt(0) }
+            if (pending.size < length) return
+            val request = ByteArray(length) { pending[it] }
+            repeat(length) { pending.removeAt(0) }
             keepLast(requests, request)
-            if (EdInterfaceBase.calcChecksumBmwFast(request, telLength) != request[telLength]) {
+            if (!framing.checksumOk(request)) {
                 checksumErrors++
                 continue // the ECU ignores corrupted telegrams
             }
-            if (baudRate != ecuBaudRate) continue
+            if (baudRate != ecuBaudRate || parity != ecuParity) continue
             val now = System.nanoTime()
             var t = if (realisticTiming) lineBusyUntil else now
             for (reply in responder(request)) {
@@ -131,14 +182,8 @@ class SimulatedKLine(
         }
     }
 
-    private fun telLength(head: ByteArray): Int {
-        val len = head[0].toInt() and 0x3F
-        if (len != 0) return len + 3
-        if (head[3].toInt() != 0) return (head[3].toInt() and 0xFF) + 4
-        return ((head[4].toInt() and 0xFF) shl 8) + (head[5].toInt() and 0xFF) + 6
-    }
-
-    private fun byteNanos(): Long = 10L * 1_000_000_000L / baudRate
+    /** Start, 8 data bits, parity when set, stop. */
+    private fun byteNanos(): Long = (if (parity == SerialPort.Parity.None) 10L else 11L) * 1_000_000_000L / baudRate
 
     override fun read(buffer: ByteArray, offset: Int, length: Int, timeoutMs: Int): Int {
         checkOpen()

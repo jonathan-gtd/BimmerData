@@ -67,6 +67,14 @@ interface SerialPort : Closeable {
     /** False when [getDsr] does not follow the ignition (Bluetooth adapters: always true). */
     val hasIgnitionLine: Boolean get() = true
 
+    /**
+     * Transports that send whole telegrams and space the bytes themselves (Deep OBD adapter
+     * telegrams, EdInterfaceObd.cs InterfaceSetInterByteTimeFunc) take the inter-byte time of the
+     * next telegrams here and return true; false (default) = [EdInterfaceObd] times the bytes.
+     */
+    @Throws(IOException::class)
+    fun setInterByteTime(ms: Int): Boolean = false
+
     /** Wakes up a blocked [read] (it then returns 0). Optional: [EdInterfaceObd] also polls. */
     fun cancelRead() {}
 }
