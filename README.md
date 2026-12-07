@@ -59,10 +59,13 @@ Then: **Settings › Tools › Tool32 › Import** to import your own `EDIABAS\E
 
 ## Home screen
 
-At each start the app asks what it is opened for: **Diagnostic** (dashboard, graphs, fault
-memory, profiles: the bottom bar), **Coding**, **EDIABAS jobs** (expert: the mini Tool32 below)
-or **Programming** (later). The car shown and the connection are on the home screen; Back from
-a mode returns to it; the gear opens the settings.
+At each start the app shows the car (tap: My cars, to change it or add one) and asks what it is
+opened for: **Logging** (dashboard, graphs, recording, profiles, settings: the bottom bar),
+**Faults** (fault memory), **Coding**, **EDIABAS jobs** (expert: the mini Tool32 below) or
+**Programming** (later). Back from a mode returns to it; the gear opens the settings.
+
+Nothing talks to the car on the home screen: going back to it disconnects, and the automatic
+connections (cable plugged in, Bluetooth adapter at start) only start when a mode is opened.
 
 ## Hardware
 

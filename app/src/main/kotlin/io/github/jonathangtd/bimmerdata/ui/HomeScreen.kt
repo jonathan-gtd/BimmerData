@@ -47,31 +47,33 @@ import io.github.jonathangtd.bimmerdata.vehicle.VehicleRepository
 
 /** What the app is opened for: chosen on the home screen. */
 enum class AppMode(@param:DrawableRes val icon: Int, @param:StringRes val title: Int, @param:StringRes val hint: Int, val available: Boolean = true) {
-    Diagnostic(R.drawable.ic_dashboard, R.string.home_diagnostic, R.string.home_diagnostic_hint),
+    Logging(R.drawable.ic_dashboard, R.string.home_logging, R.string.home_logging_hint),
+    Faults(R.drawable.ic_faults, R.string.home_faults, R.string.home_faults_hint),
     Coding(R.drawable.ic_coding, R.string.home_coding, R.string.home_coding_hint),
     Expert(R.drawable.ic_tool32, R.string.home_expert, R.string.home_expert_hint),
     Programming(R.drawable.ic_upload, R.string.home_programming, R.string.home_programming_hint, available = false),
 }
 
 /**
- * The first screen: the car shown, the connection, and what to do: diagnostic (dashboard,
- * graphs, faults, profiles), coding, EDIABAS jobs (Tool32, expert), programming (later).
+ * The first screen: the car shown (tap: My cars, to change or add one) and what to do: logging
+ * (dashboard, graphs, recording, profiles), faults, coding, EDIABAS jobs (Tool32, expert),
+ * programming (later). Nothing talks to the car here (see [AppRoot]).
  */
 @Composable
-fun HomeScreen(onMode: (AppMode) -> Unit, onSettings: () -> Unit) {
+fun HomeScreen(onMode: (AppMode) -> Unit, onSettings: () -> Unit, onCars: () -> Unit) {
     val context = LocalContext.current
     val vehicles by remember { VehicleRepository.get(context).state }.collectAsStateWithLifecycle()
     val car = vehicles.current
     HomeContent(
         carLabel = car?.let { listOfNotNull(it.label, it.series).joinToString(" · ") },
-        onMode = onMode, onSettings = onSettings,
-        connectionBar = { ConnectionPill(Modifier.fillMaxWidth()) },
+        cars = vehicles.garage.vehicles.size,
+        onMode = onMode, onSettings = onSettings, onCars = onCars,
     )
 }
 
 /** The home screen without its data (screenshots). */
 @Composable
-fun HomeContent(carLabel: String?, onMode: (AppMode) -> Unit, onSettings: () -> Unit, connectionBar: (@Composable () -> Unit)? = null) {
+fun HomeContent(carLabel: String?, cars: Int, onMode: (AppMode) -> Unit, onSettings: () -> Unit, onCars: () -> Unit) {
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     LazyColumn(
         Modifier.fillMaxSize().background(Cockpit.Background).padding(top = insets.calculateTopPadding()),
@@ -80,14 +82,30 @@ fun HomeContent(carLabel: String?, onMode: (AppMode) -> Unit, onSettings: () -> 
     ) {
         item(key = "header") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("BimmerData", color = Cockpit.Text, fontSize = 28.sp, fontFamily = BarlowCondensed, fontWeight = FontWeight.SemiBold)
-                    Text(carLabel ?: stringResource(R.string.home_no_car), color = Cockpit.Muted, fontSize = 14.sp)
-                }
+                Text("BimmerData", color = Cockpit.Text, fontSize = 28.sp, fontFamily = BarlowCondensed, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 RoundIconButton(R.drawable.ic_settings, stringResource(R.string.nav_settings), onSettings)
             }
         }
-        connectionBar?.let { bar -> item(key = "connection") { bar() } }
+        item(key = "car") {
+            // the car shown: tap to change it (or to add the first one)
+            Surface(
+                Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onCars),
+                color = Cockpit.Card, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Cockpit.Border),
+            ) {
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(painterResource(R.drawable.ic_profile), contentDescription = null, tint = Cockpit.Accent, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(carLabel ?: stringResource(R.string.home_no_car), color = Cockpit.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            stringResource(if (cars == 0) R.string.home_add_car else if (cars > 1) R.string.home_change_car else R.string.home_cars),
+                            color = Cockpit.Muted, fontSize = 12.sp,
+                        )
+                    }
+                    Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = Cockpit.Muted, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
         AppMode.entries.forEach { mode ->
             item(key = mode.name) { ModeCard(mode) { onMode(mode) } }
         }
