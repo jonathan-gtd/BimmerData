@@ -94,4 +94,9 @@
     <string name="home_add_car">Add a car</string>
     <string name="home_change_car">Change car</string>
     <string name="home_cars">My cars</string>
+    <string name="home_leave_title">Back to the home screen?</string>
+    <string name="home_leave_text">The communication with the car will be cut.</string>
+    <string name="home_leave_recording">The recording in progress will stop.</string>
+    <string name="home_leave_ok">Disconnect and go back</string>
+    <string name="home_leave_stay">Stay</string>
 </resources>
