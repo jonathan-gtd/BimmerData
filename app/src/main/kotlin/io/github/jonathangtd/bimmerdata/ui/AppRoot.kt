@@ -113,8 +113,44 @@ fun AppRoot() {
             openEvents = { overlay = AppOverlay.Events },
         )
     }
-    // Back: closes a secondary screen, else leaves the mode for the home screen
-    BackHandler(enabled = overlay == null && mode != null) { mode = if (mode == AppMode.Coding) codingFrom.also { codingFrom = null } else null }
+    // Leaving a mode: back to the mode coding was opened from, or to the home screen, which cuts the
+    // communication with the car: asked first when connected (or connecting).
+    val context0 = LocalContext.current
+    val live = remember { io.github.jonathangtd.bimmerdata.live.LiveRepository.get(context0) }
+    val connection by live.connection.collectAsStateWithLifecycle()
+    val recording by remember { live.recorder.state }.collectAsStateWithLifecycle()
+    var confirmHome by remember { mutableStateOf(false) }
+    fun leaveMode() {
+        val back = if (mode == AppMode.Coding) codingFrom else null
+        codingFrom = null
+        when {
+            back != null -> mode = back
+            connection is io.github.jonathangtd.bimmerdata.live.LiveConnection.Connected ||
+                connection is io.github.jonathangtd.bimmerdata.live.LiveConnection.Connecting -> confirmHome = true
+            else -> mode = null
+        }
+    }
+    if (confirmHome) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmHome = false },
+            containerColor = Cockpit.Card,
+            title = { Text(stringResource(R.string.home_leave_title)) },
+            text = {
+                Text(
+                    stringResource(R.string.home_leave_text) +
+                        if (recording.recording) "\n" + stringResource(R.string.home_leave_recording) else "",
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmHome = false; mode = null }) {
+                    Text(stringResource(R.string.home_leave_ok), color = Cockpit.Danger)
+                }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmHome = false }) { Text(stringResource(R.string.home_leave_stay)) } },
+        )
+    }
+    // Back: closes a secondary screen, else leaves the mode (see leaveMode)
+    BackHandler(enabled = overlay == null && mode != null) { leaveMode() }
     BackHandler(enabled = overlay != null) { overlay = null }
     // Portrait everywhere, except the Graph tab which follows the phone (a wider time axis);
     // FULL_USER respects the system auto-rotate setting. In landscape the graph takes the whole screen.
@@ -158,9 +194,9 @@ fun AppRoot() {
                         AppMode.Faults -> FaultsScreen()
                         AppMode.Coding -> io.github.jonathangtd.bimmerdata.coding.CodingScreen(
                             initialSgbd = codingSgbd,
-                            onBack = { mode = codingFrom.also { codingFrom = null } },
+                            onBack = { leaveMode() },
                         )
-                        AppMode.Expert -> Tool32Screen(onBack = { mode = null })
+                        AppMode.Expert -> Tool32Screen(onBack = { leaveMode() })
                         AppMode.Programming -> HomeScreen(onMode = { mode = it }, onSettings = { overlay = AppOverlay.Settings }, onCars = { overlay = AppOverlay.Cars })
                         AppMode.Logging -> holder.SaveableStateProvider(tab.name) {
                         when (tab) {

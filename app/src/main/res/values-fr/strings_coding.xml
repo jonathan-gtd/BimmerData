@@ -94,4 +94,9 @@
     <string name="home_add_car">Ajouter une voiture</string>
     <string name="home_change_car">Changer de voiture</string>
     <string name="home_cars">Mes voitures</string>
+    <string name="home_leave_title">Revenir à l\'accueil ?</string>
+    <string name="home_leave_text">La communication avec la voiture va être coupée.</string>
+    <string name="home_leave_recording">L\'enregistrement en cours va s\'arrêter.</string>
+    <string name="home_leave_ok">Couper et revenir</string>
+    <string name="home_leave_stay">Rester</string>
 </resources>

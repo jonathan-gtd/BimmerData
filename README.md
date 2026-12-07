@@ -64,7 +64,8 @@ opened for: **Logging** (dashboard, graphs, recording, profiles, settings: the b
 **Faults** (fault memory), **Coding**, **EDIABAS jobs** (expert: the mini Tool32 below) or
 **Programming** (later). Back from a mode returns to it; the gear opens the settings.
 
-Nothing talks to the car on the home screen: going back to it disconnects, and the automatic
+Nothing talks to the car on the home screen: going back to it disconnects (asked first when
+connected, with a word when a recording runs), and the automatic
 connections (cable plugged in, Bluetooth adapter at start) only start when a mode is opened.
 
 ## Hardware
