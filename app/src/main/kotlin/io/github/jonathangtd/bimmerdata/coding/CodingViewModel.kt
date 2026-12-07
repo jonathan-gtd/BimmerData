@@ -47,9 +47,12 @@ data class CodingEcuRow(
     val sgbd: String?,
 )
 
-enum class CodingPhase { Idle, Identifying, Reading, Writing }
+enum class CodingPhase { Idle, Identifying, Detecting, Reading, Writing }
 
 data class CodingImportUi(val filesDone: Int, val filesTotal: Int, val current: String)
+
+/** Detection in progress: [done] of [total] codable ECUs asked, [current] the family being asked. */
+data class CodingDetectUi(val done: Int, val total: Int, val current: String)
 
 data class CodingUiState(
     val loading: Boolean = true,
@@ -75,8 +78,23 @@ data class CodingUiState(
     val compare: CodingBackup? = null,
     val writeResult: WriteReport? = null,
     val message: String? = null,
+    /** Last detection of the car's codable ECUs (null: none yet for this car and chassis). */
+    val detection: CodingDetection? = null,
+    val detecting: CodingDetectUi? = null,
+    /** The selected ECU was picked by hand among every codable ECU of the chassis ("force"). */
+    val forced: Boolean = false,
+    val connected: Boolean = false,
 ) {
     val selectedRow: CodingEcuRow? get() = ecus.firstOrNull { it.ecu.dataName == selected }
+
+    /** The ECUs shown: those detected in the car (and the one forced, if any). */
+    val shownEcus: List<CodingEcuRow>
+        get() {
+            val found = detection?.ecus?.map { it.dataName }?.toSet().orEmpty()
+            return ecus.filter { it.ecu.dataName in found || (forced && it.ecu.dataName == selected) }
+        }
+
+    fun detected(dataName: String): DetectedCodingEcu? = detection?.ecus?.firstOrNull { it.dataName == dataName }
     val busy: Boolean get() = phase != CodingPhase.Idle || import != null
 }
 
@@ -94,6 +112,8 @@ class CodingViewModel(application: Application) : AndroidViewModel(application) 
     private val cable: CableExecutor = LiveRepository.get(application)
     private val service = CodingService(cable)
     private val backups = CodingBackupStore(File(application.filesDir, "coding-backups"))
+    private val detections = CodingDetectionStore(File(application.filesDir, "coding-detection"))
+    private val live = LiveRepository.get(application)
 
     private val _state = MutableStateFlow(CodingUiState())
     val state: StateFlow<CodingUiState> = _state.asStateFlow()
@@ -117,6 +137,30 @@ class CodingViewModel(application: Application) : AndroidViewModel(application) 
             }
             reload()
         }
+        // another car shown: its chassis, detection and backups
+        viewModelScope.launch {
+            var last = vehicles.state.value.current?.id
+            vehicles.state.collect { v ->
+                val id = v.current?.id
+                if (id != last) {
+                    last = id
+                    if (!_state.value.busy) reload()
+                }
+            }
+        }
+        // connected and the car never detected for this chassis: detect its codable ECUs at once
+        viewModelScope.launch {
+            live.connection.collect { c ->
+                val connected = c is io.github.jonathangtd.bimmerdata.live.LiveConnection.Connected
+                _state.update { it.copy(connected = connected) }
+                if (connected) autoDetect()
+            }
+        }
+    }
+
+    private fun autoDetect() {
+        val s = _state.value
+        if (!s.loading && s.connected && s.detection == null && s.chassis != null && s.carId != null && !s.busy) detect()
     }
 
     /** Opens the screen on the codable ECU that runs on [sgbd] (from an ECU's detail). */
@@ -128,7 +172,9 @@ class CodingViewModel(application: Application) : AndroidViewModel(application) 
     private fun applyPreselect() {
         val s = preselectSgbd ?: return
         val c = chassis ?: return
-        c.ecusForSgbd(s).firstOrNull()?.let { selectEcu(it.dataName) }
+        val candidates = c.ecusForSgbd(s)
+        val found = _state.value.detection?.ecus?.map { it.dataName }.orEmpty()
+        (candidates.firstOrNull { it.dataName in found } ?: candidates.firstOrNull())?.let { selectEcu(it.dataName, forced = it.dataName !in found) }
         preselectSgbd = null
     }
 
@@ -139,7 +185,7 @@ class CodingViewModel(application: Application) : AndroidViewModel(application) 
             val loaded = withContext(Dispatchers.IO) {
                 val d = NcsData(importer.ncsDir)
                 val c = chassisName?.let { n -> d.chassis.firstOrNull { it.name == n } } ?: defaultChassis(d, car)
-                Loaded(d, c, c?.let { runCatching { it.keywords() }.getOrNull() }, d.translations, rows(c, car))
+                Loaded(d, c, c?.let { runCatching { it.keywords() }.getOrNull() }, d.translations, rows(c, car), if (c != null && car != null) detections.load(car.id, c.name) else null)
             }
             data = loaded.data
             chassis = loaded.chassis
@@ -153,13 +199,71 @@ class CodingViewModel(application: Application) : AndroidViewModel(application) 
                     keywords = loaded.keywords ?: NcsKeywords(emptyMap(), emptyMap()),
                     translations = loaded.translations,
                     selected = null, identity = null, module = null, read = null, edits = emptyMap(), backups = emptyList(), compare = null, writeResult = null,
+                    detection = loaded.detection, forced = false,
                 )
             }
+            selectFirstDetected()
             applyPreselect()
+            autoDetect()
         }
     }
 
-    private class Loaded(val data: NcsData, val chassis: NcsChassis?, val keywords: NcsKeywords?, val translations: NcsTranslations, val rows: List<CodingEcuRow>)
+    private class Loaded(
+        val data: NcsData,
+        val chassis: NcsChassis?,
+        val keywords: NcsKeywords?,
+        val translations: NcsTranslations,
+        val rows: List<CodingEcuRow>,
+        val detection: CodingDetection?,
+    )
+
+    /** Selects the first detected ECU (the car's own ECUs with coding data first) when none is selected. */
+    private fun selectFirstDetected() {
+        val s = _state.value
+        if (s.selected != null) return
+        val shown = s.shownEcus
+        val first = shown.firstOrNull { s.detected(it.ecu.dataName)?.hasData == true && it.inCar }
+            ?: shown.firstOrNull { s.detected(it.ecu.dataName)?.hasData == true } ?: shown.firstOrNull()
+        first?.let { selectEcu(it.ecu.dataName) }
+    }
+
+    /**
+     * Asks every codable ECU of the chassis for its coding index (C_CI_LESEN / IDENT, read only,
+     * one cable operation each): those that answer are the car's codable ECUs. Saved per car.
+     */
+    fun detect() {
+        val s = _state.value
+        val c = chassis ?: return
+        val carId = s.carId ?: run {
+            _state.update { it.copy(message = "No car: add or detect a car first") }
+            return
+        }
+        if (s.busy || runJob?.isActive == true) return
+        val rows = s.ecus.filter { it.sgbd != null }
+        runJob = viewModelScope.launch {
+            val found = ArrayList<DetectedCodingEcu>()
+            try {
+                _state.update { it.copy(phase = CodingPhase.Detecting, message = null, detecting = CodingDetectUi(0, rows.size, "")) }
+                rows.forEachIndexed { i, row ->
+                    _state.update { it.copy(detecting = CodingDetectUi(i, rows.size, row.ecu.family)) }
+                    val ident = service.identify(row.sgbd!!)
+                    ident.codingIndex?.let { idx -> found += DetectedCodingEcu(row.ecu.family, row.ecu.dataName, row.sgbd, idx, idx in row.ecu.indexes) }
+                }
+                val d = CodingDetection(carId, c.name, System.currentTimeMillis(), CodingDetectionStore.keep(found))
+                runCatching { detections.save(d) }
+                _state.update { it.copy(phase = CodingPhase.Idle, detecting = null, detection = d, selected = if (it.forced) it.selected else null, forced = it.forced && it.selected != null) }
+                selectFirstDetected()
+                if (d.ecus.isEmpty()) _state.update { it.copy(message = "No codable ECU answered (ignition on? right chassis ${c.name}?)") }
+            } catch (e: CancellationException) {
+                _state.update { it.copy(phase = CodingPhase.Idle, detecting = null) }
+                throw e
+            } catch (e: CableUnavailableException) {
+                _state.update { it.copy(phase = CodingPhase.Idle, detecting = null, message = e.message) }
+            } catch (e: Exception) {
+                _state.update { it.copy(phase = CodingPhase.Idle, detecting = null, message = e.message ?: e.javaClass.simpleName) }
+            }
+        }
+    }
 
     private fun defaultChassis(d: NcsData, car: Vehicle?): NcsChassis? {
         d.chassisFor(car?.series)?.let { return it }
@@ -179,12 +283,13 @@ class CodingViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectChassis(name: String) = reload(name)
 
-    fun selectEcu(dataName: String) {
+    /** Selects a codable ECU; [forced]: picked by hand among every ECU of the chassis, not detected. */
+    fun selectEcu(dataName: String, forced: Boolean = false) {
         if (_state.value.busy) return
         val carId = _state.value.carId
         _state.update {
             it.copy(
-                selected = dataName, identity = null, module = null, read = null, edits = emptyMap(), compare = null, writeResult = null,
+                selected = dataName, forced = forced, identity = null, module = null, read = null, edits = emptyMap(), compare = null, writeResult = null,
                 backups = carId?.let { id -> backups.list(id, dataName) }.orEmpty(),
             )
         }

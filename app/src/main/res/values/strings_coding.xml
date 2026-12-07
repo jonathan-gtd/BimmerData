@@ -66,4 +66,18 @@
     <string name="coding_change_ecu">Change</string>
     <string name="coding_pick_ecu">Pick an ECU above.</string>
     <string name="coding_no_car">No car: the backups are kept per car (add or detect one first).</string>
+    <string name="coding_menu_more">More</string>
+    <string name="coding_detect_again">Detect again</string>
+    <string name="coding_force">Force an ECU…</string>
+    <string name="coding_force_hint">Every codable ECU of the chassis, detected or not: pick one the detection did not find. Its coding index is checked again before reading.</string>
+    <string name="coding_detected">detected</string>
+    <string name="coding_detecting">Detecting %1$d / %2$d · %3$s</string>
+    <string name="coding_detect_hint">Each codable ECU of the chassis is asked for its coding index (read only); those that answer are kept for this car.</string>
+    <string name="coding_detect_title">Codable ECUs of the car: not detected yet</string>
+    <string name="coding_detect_connect">Connect to the car (ignition on): the codable ECUs are detected at once.</string>
+    <string name="coding_detect">Detect</string>
+    <string name="coding_ecus_car">Codable ECUs of the car (%1$d)</string>
+    <string name="coding_detect_none">No codable ECU answered. Ignition on? Use Force an ECU… for one the detection does not find.</string>
+    <string name="coding_forced">forced</string>
+    <string name="coding_no_data_index">no coding data for this index: import newer SP-Daten</string>
 </resources>
