@@ -6,13 +6,13 @@ package io.github.jonathangtd.bimmerdata.ui
 import androidx.compose.runtime.staticCompositionLocalOf
 
 /** Secondary screens shown over the tabs (the bottom bar is hidden; system back closes them). */
-enum class AppOverlay { Tool32, ApiDocs, Cars, Events }
+enum class AppOverlay { Tool32, ApiDocs, Cars, Events, Settings }
 
 /** Opens secondary screens, or switches tab, from anywhere in the tab screens. */
 class AppNavigator(
     /** Tool32 (EDIABAS jobs), with [sgbd] (an SGBD name) already selected when given. */
     val openTool32: (sgbd: String?) -> Unit = {},
-    /** The Coding tab, with the ECU running on [sgbd] selected when given. */
+    /** The coding, with the ECU running on [sgbd] selected when given (back returns to where it was opened). */
     val openCoding: (sgbd: String?) -> Unit = {},
     /** Swagger UI of the local REST API. */
     val openApiDocs: () -> Unit = {},

@@ -6,7 +6,6 @@
     <string name="nav_dashboard">Tableau de bord</string>
     <string name="nav_tool32">Tool32</string>
     <string name="nav_faults">Défauts</string>
-    <string name="nav_coding">Codage</string>
 
     <!-- Dashboard header -->
     <string name="status_live">En direct</string>

@@ -128,5 +128,8 @@ class CodingScreenshotTest {
     fun detectedList() = capture("coding_detected.png") { CodingContent(state().copy(read = null, module = null, edits = emptyMap()), CodingActions()) }
 
     @Test
+    fun home() = capture("home.png") { io.github.jonathangtd.bimmerdata.ui.HomeContent("Mini R50 · R50", onMode = {}, onSettings = {}) }
+
+    @Test
     fun noData() = capture("coding_nodata.png") { CodingContent(CodingUiState(loading = false), CodingActions(onBack = {})) }
 }

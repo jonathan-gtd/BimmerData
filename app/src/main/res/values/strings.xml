@@ -6,7 +6,6 @@
     <string name="nav_dashboard">Dashboard</string>
     <string name="nav_tool32">Tool32</string>
     <string name="nav_faults">Faults</string>
-    <string name="nav_coding">Coding</string>
 
     <!-- Dashboard header -->
     <string name="status_live">Live</string>

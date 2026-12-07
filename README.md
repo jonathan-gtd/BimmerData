@@ -57,6 +57,13 @@ The SHA-256 of each APK is published next to it in the release.
 
 Then: **Settings › Tools › Tool32 › Import** to import your own `EDIABAS\Ecu` folder (copied from a PC).
 
+## Home screen
+
+At each start the app asks what it is opened for: **Diagnostic** (dashboard, graphs, fault
+memory, profiles: the bottom bar), **Coding**, **EDIABAS jobs** (expert: the mini Tool32 below)
+or **Programming** (later). The car shown and the connection are on the home screen; Back from
+a mode returns to it; the gear opens the settings.
+
 ## Hardware
 
 - K+DCAN USB cable (FTDI) over USB-C OTG — first target (E-series, K-line, BMW-FAST).
@@ -87,7 +94,7 @@ through the Coding screen (below), one confirmed block at a time.
 
 ## Coding
 
-The **Coding** tab (bottom bar), or **Coding** in the ⋮ menu of an ECU: the coding of the ECUs the
+**Coding** on the home screen, or **Coding** in the ⋮ menu of an ECU: the coding of the ECUs the
 way NCS Expert does it, shown like NcsDummy (every parameter by name, with its value). For the
 E-series and first MINI ECUs that NCS Expert codes with C_C_LESEN / C_C_AUFTRAG: DS2 (MINI R50
 instrument cluster and engine) and KWP2000 on BMW-FAST (E90: MSV70, FRM_70, KOMB87, coding data

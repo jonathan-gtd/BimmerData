@@ -80,4 +80,13 @@
     <string name="coding_detect_none">Aucun calculateur codable n\'a répondu. Contact mis ? Utilisez Forcer un calculateur… pour un calculateur que la détection ne trouve pas.</string>
     <string name="coding_forced">forcé</string>
     <string name="coding_no_data_index">pas de données pour cet index : importez des SP-Daten plus récentes</string>
+    <string name="home_diagnostic">Diagnostic</string>
+    <string name="home_diagnostic_hint">Tableau de bord, graphiques, mémoire de défauts, profils</string>
+    <string name="home_coding">Codage</string>
+    <string name="home_coding_hint">Lire, modifier et écrire le codage des calculateurs (données NCS Expert)</string>
+    <string name="home_expert">Jobs EDIABAS (expert)</string>
+    <string name="home_expert_hint">N\'importe quel job de n\'importe quel fichier de calculateur (Tool32)</string>
+    <string name="home_programming">Programmation</string>
+    <string name="home_programming_hint">Flash des calculateurs : plus tard</string>
+    <string name="home_no_car">Pas encore de voiture</string>
 </resources>

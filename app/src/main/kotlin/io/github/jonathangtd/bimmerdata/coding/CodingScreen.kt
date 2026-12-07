@@ -124,6 +124,7 @@ fun CodingScreen(vm: CodingViewModel = viewModel(), initialSgbd: String? = null,
             plan = vm::plan, restorePlan = vm::restorePlan, onWrite = vm::write, onCompare = vm::compare,
             onDeleteBackup = vm::deleteBackup, onDismissMessage = vm::dismissMessage,
         ),
+        connectionBar = { io.github.jonathangtd.bimmerdata.ui.ConnectionPill(Modifier.fillMaxWidth()) },
     )
 }
 
@@ -132,7 +133,13 @@ private enum class CodingTab { Parameters, Backups }
 /** The screen without its view model (screenshots and tests give the state). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun CodingContent(state: CodingUiState, actions: CodingActions, initialFilter: String = "") {
+fun CodingContent(
+    state: CodingUiState,
+    actions: CodingActions,
+    initialFilter: String = "",
+    /** The app's connection (cable / Bluetooth); null in screenshots. */
+    connectionBar: (@Composable () -> Unit)? = null,
+) {
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     var tab by rememberSaveable { mutableStateOf(CodingTab.Parameters) }
     var filter by rememberSaveable { mutableStateOf(initialFilter) }
@@ -150,6 +157,7 @@ fun CodingContent(state: CodingUiState, actions: CodingActions, initialFilter: S
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "header") { Header(state, actions, onForce = { forcing = true }) }
+        connectionBar?.let { bar -> item(key = "connection") { bar() } }
         state.message?.let { m -> item(key = "message") { Banner(m, Cockpit.Warning, actions.onDismissMessage) } }
         if (state.loading || state.import != null || state.chassisNames.isEmpty()) item(key = "data") { DataCard(state, actions) }
         if (state.chassisNames.isEmpty()) return@LazyColumn

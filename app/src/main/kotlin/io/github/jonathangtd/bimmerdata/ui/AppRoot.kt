@@ -79,7 +79,6 @@ enum class AppTab(@param:DrawableRes val icon: Int, @param:StringRes val label: 
     Graph(R.drawable.ic_graph, R.string.nav_graph, needsCar = true),
     Car(R.drawable.ic_profile, R.string.nav_profiles),
     Faults(R.drawable.ic_faults, R.string.nav_faults, needsCar = true),
-    Coding(R.drawable.ic_coding, R.string.nav_coding, needsCar = true),
     Settings(R.drawable.ic_settings, R.string.nav_settings),
 }
 
@@ -94,6 +93,10 @@ enum class AppTab(@param:DrawableRes val icon: Int, @param:StringRes val label: 
  */
 @Composable
 fun AppRoot() {
+    // what the app is used for, chosen on the home screen at each start
+    var mode by rememberSaveable { mutableStateOf<AppMode?>(null) }
+    // coding opened from the diagnostic (an ECU's menu): back returns there
+    var codingFrom by rememberSaveable { mutableStateOf<AppMode?>(null) }
     var tab by rememberSaveable { mutableStateOf(AppTab.Dashboard) }
     var editing by rememberSaveable { mutableStateOf(false) }
     var overlay by rememberSaveable { mutableStateOf<AppOverlay?>(null) }
@@ -103,7 +106,7 @@ fun AppRoot() {
     val navigator = remember {
         AppNavigator(
             openTool32 = { sgbd -> tool32Sgbd = sgbd; overlay = AppOverlay.Tool32 },
-            openCoding = { sgbd -> codingSgbd = sgbd; overlay = null; tab = AppTab.Coding },
+            openCoding = { sgbd -> codingSgbd = sgbd; overlay = null; codingFrom = mode; mode = AppMode.Coding },
             openApiDocs = { overlay = AppOverlay.ApiDocs },
             openCar = { overlay = null; tab = AppTab.Car },
             openDashboard = { overlay = null; tab = AppTab.Dashboard },
@@ -111,17 +114,19 @@ fun AppRoot() {
             openEvents = { overlay = AppOverlay.Events },
         )
     }
+    // Back: closes a secondary screen, else leaves the mode for the home screen
+    BackHandler(enabled = overlay == null && mode != null) { mode = if (mode == AppMode.Coding) codingFrom.also { codingFrom = null } else null }
     BackHandler(enabled = overlay != null) { overlay = null }
     // Portrait everywhere, except the Graph tab which follows the phone (a wider time axis);
     // FULL_USER respects the system auto-rotate setting. In landscape the graph takes the whole screen.
     val activity = LocalActivity.current
-    val graphShown = overlay == null && tab == AppTab.Graph
+    val graphShown = overlay == null && mode == AppMode.Diagnostic && tab == AppTab.Graph
     SideEffect {
         val wanted = if (graphShown) ActivityInfo.SCREEN_ORIENTATION_FULL_USER else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         if (activity != null && activity.requestedOrientation != wanted) activity.requestedOrientation = wanted
     }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val barVisible = overlay == null && !(editing && tab == AppTab.Dashboard) && !(graphShown && landscape)
+    val barVisible = overlay == null && mode == AppMode.Diagnostic && !(editing && tab == AppTab.Dashboard) && !(graphShown && landscape)
     // REST API server and USB auto-connect follow the settings for the whole process life.
     val context = LocalContext.current
     LaunchedEffect(Unit) { AppServices.start(context) }
@@ -151,15 +156,27 @@ fun AppRoot() {
                     // a car chosen: back to the Profiles tab when opened from it, else to the dashboard
                     AppOverlay.Events -> io.github.jonathangtd.bimmerdata.events.ui.EventsScreen(onBack = { overlay = null })
                     AppOverlay.Cars -> CarsScreen(onBack = { overlay = null }, onShown = { overlay = null; if (tab != AppTab.Car) tab = AppTab.Dashboard })
-                    null -> holder.SaveableStateProvider(tab.name) {
+                    AppOverlay.Settings -> SettingsScreen()
+                    null -> when (mode) {
+                        null -> HomeScreen(
+                            onMode = { m -> if (m == AppMode.Diagnostic && !hasCar) tab = AppTab.Car; codingFrom = null; mode = m },
+                            onSettings = { overlay = AppOverlay.Settings },
+                        )
+                        AppMode.Coding -> io.github.jonathangtd.bimmerdata.coding.CodingScreen(
+                            initialSgbd = codingSgbd,
+                            onBack = { mode = codingFrom.also { codingFrom = null } },
+                        )
+                        AppMode.Expert -> Tool32Screen(onBack = { mode = null })
+                        AppMode.Programming -> HomeScreen(onMode = { mode = it }, onSettings = { overlay = AppOverlay.Settings })
+                        AppMode.Diagnostic -> holder.SaveableStateProvider(tab.name) {
                         when (tab) {
                             AppTab.Dashboard -> DashboardScreen(onEditingChange = { editing = it })
                             AppTab.Graph -> GraphScreen()
                             AppTab.Car -> CarTabScreen()
                             AppTab.Faults -> FaultsScreen()
-                            AppTab.Coding -> io.github.jonathangtd.bimmerdata.coding.CodingScreen(initialSgbd = codingSgbd)
                             AppTab.Settings -> SettingsScreen()
                         }
+                    }
                     }
                 }
             }
