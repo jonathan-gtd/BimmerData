@@ -49,25 +49,41 @@ object AppServices {
 
 /**
  * "Auto-connect when the cable is plugged in": connects over USB when an FTDI K+DCAN cable is
- * attached while the app runs, and at app start if the cable is already there. When the cable's
+ * attached while a mode is open, and when a mode is opened if the cable is already there (never
+ * on the home screen, which talks to nothing: back there, the app disconnects). When the cable's
  * attach intent opens the app, Android has already granted USB access; otherwise the usual USB
  * permission dialog appears once.
  */
 internal object AutoConnect {
+    /** A mode is open (not the home screen): the automatic connections may start. */
+    @Volatile private var inMode = false
+
     fun register(app: Context) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) maybeConnect(app)
+                if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED && inMode) maybeConnect(app)
             }
         }
         // System broadcast: delivered to a not-exported receiver too.
         ContextCompat.registerReceiver(app, receiver, IntentFilter(UsbManager.ACTION_USB_DEVICE_ATTACHED), ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+
+    /** A mode was opened from the home screen: cable already plugged in / Bluetooth adapter at start. */
+    fun enterMode(app: Context) {
+        inMode = true
         if (!maybeConnect(app)) maybeConnectBluetooth(app)
+    }
+
+    /** Back on the home screen: nothing talks to the car any more. */
+    fun leaveMode(app: Context) {
+        inMode = false
+        val repo = LiveRepository.get(app)
+        if (repo.connection.value != LiveConnection.Disconnected) repo.disconnect()
     }
 
     /**
      * "Connect to the adapter when the app starts" (Settings › Connection › Bluetooth adapter):
-     * at app start only, when nothing else connected and the permission is already granted.
+     * when a mode is opened, when nothing else connected and the permission is already granted.
      */
     private fun maybeConnectBluetooth(app: Context) {
         val bt = AppSettings.get(app).state.value.bluetooth
