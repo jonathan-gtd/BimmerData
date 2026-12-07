@@ -109,4 +109,19 @@ class SafetyGuardTest {
         runCatching { guard.withCodingWrite { error("job failed") } }
         assertFalse(guard.codingWrite, "dropped when the job fails too")
     }
+
+    @Test
+    fun `the security access is let through for one SEED_KEY job only`() {
+        val seed = bytes("B8 13 F7 02 27 07")
+        assertNotNull(guard.checkDs2Telegram(seed))
+        assertNotNull(guard.checkBmwFastTelegram(tel("27 01")))
+        guard.withSecurityAccess {
+            assertNull(guard.checkDs2Telegram(seed))
+            assertNull(guard.checkBmwFastTelegram(tel("27 02 12 34")))
+            for (data in listOf("34 00 00 00 00 10", "36 01 02 03", "3D 00 10 00 01 FF", "10 85", "2E 30 00 01")) {
+                assertNotNull(guard.checkBmwFastTelegram(tel(data)), data)
+            }
+        }
+        assertNotNull(guard.checkDs2Telegram(seed), "blocked again after the job")
+    }
 }

@@ -36,6 +36,12 @@ data class MemoryReadProfile(
     /** EMS2000 (MINI R50 / R53 DME): the image can be checked ([Ems2000Image]). */
     val isEms2000: Boolean get() = sgbd.uppercase(Locale.ROOT).contains("EMS2K")
 
+    /**
+     * SEED_KEY mode to use when the ECU refuses its memory, null: none known. Only the EMS2000
+     * mode 7 (programming), whose key the SGBD computes (checked on every seed, ems2k-r50).
+     */
+    val seedKeyMode: Int? get() = if (isEms2000) 7 else null
+
     companion object {
         private val Range = Regex("""0x([0-9A-Fa-f]+)\s*-+>\s*0x([0-9A-Fa-f]+)\s*\(([^)]*)\)""")
         private val Length = Regex("""\(\s*1\s*-\s*(\d+)\s*\)""")
@@ -81,8 +87,11 @@ data class FlashReadProgress(val done: Int, val total: Int, val retries: Int, va
 sealed class FlashReadEnd {
     data object Complete : FlashReadEnd()
     data object Cancelled : FlashReadEnd()
-    /** The ECU refused the memory read ([status]: the job's JOB_STATUS, e.g. a security access needed). */
-    data class Refused(val address: Long, val status: String) : FlashReadEnd()
+    /**
+     * The ECU refused the memory read ([status]: the job's JOB_STATUS, e.g. a security access
+     * needed); [keyRefused]: the security access itself was refused (not tried again).
+     */
+    data class Refused(val address: Long, val status: String, val keyRefused: Boolean = false) : FlashReadEnd()
     /** A block could not be read the same twice after [FlashReader.Attempts] tries. */
     data class Failed(val address: Long, val reason: String) : FlashReadEnd()
 }
@@ -123,6 +132,50 @@ class FlashReader(private val cable: CableExecutor, private val label: String = 
         } catch (e: Exception) {
             EdiabasJobRunner.describe(e)
         }
+    }
+
+    /**
+     * The security access of the EMS2000, mode 7, with the SGBD's own SEED_KEY job (it asks the
+     * seed and computes the key itself), the SafetyGuard letting 0x27 through for this job only.
+     * One try: a wrong key (or "too many tries") is never sent again here, the DME could lock.
+     * Returns null when granted, else the job's status.
+     */
+    suspend fun unlock(sgbd: String, mode: Int = 7): String? = cable.exclusive("$label: ${sgbd.uppercase(Locale.ROOT)} SEED_KEY $mode") { a ->
+        try {
+            val guard = (a.iface as? io.github.jonathangtd.bimmerdata.ediabas.EdInterfaceObd)?.safetyGuard
+            val run = { a.executeJob(sgbd, "SEED_KEY", mode.toString()).drop(1) }
+            val sets = guard?.withSecurityAccess(run) ?: run()
+            val status = sets.lastOrNull()?.get("JOB_STATUS")?.opData as? String
+            if (status == "OKAY") null else status ?: "no status"
+        } catch (e: Exception) {
+            EdiabasJobRunner.describe(e)
+        }
+    }
+
+    /** Steps taken when the ECU refuses its memory (shown to the user). */
+    enum class AccessStep { DevelopmentSession, SecurityAccess }
+
+    /**
+     * [read], and when the ECU refuses its memory: the development session (0x86) and read again;
+     * still refused and [MemoryReadProfile.seedKeyMode] known: the security access (one try) and
+     * read again. The programming session (0x85) is never opened here.
+     */
+    suspend fun readWithAccess(
+        profile: MemoryReadProfile,
+        state: FlashReadState,
+        onStep: (AccessStep) -> Unit,
+        onProgress: (FlashReadProgress) -> Unit,
+    ): FlashReadEnd {
+        val first = read(profile, state, onProgress)
+        if (first !is FlashReadEnd.Refused) return first
+        onStep(AccessStep.DevelopmentSession)
+        session(profile.sgbd, 0x86)?.let { return FlashReadEnd.Refused(first.address, "${first.status}; development session 0x86: $it") }
+        val second = read(profile, state, onProgress)
+        if (second !is FlashReadEnd.Refused) return second
+        val mode = profile.seedKeyMode ?: return second
+        onStep(AccessStep.SecurityAccess)
+        unlock(profile.sgbd, mode)?.let { return FlashReadEnd.Refused(second.address, "${second.status}; SEED_KEY $mode: $it", keyRefused = true) }
+        return read(profile, state, onProgress)
     }
 
     /** Reads the blocks of [state] not done yet; [onProgress] after each block (any thread). */

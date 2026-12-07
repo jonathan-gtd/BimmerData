@@ -81,7 +81,10 @@ Siemens EMS2000, `EMS2K.prg`, 0x70000-0xEFFFF, 512 kB in about 30 minutes over t
 - The files (`.bin`, the address-order `_raw.bin` when different, and a `.json` record with the
   ECU's IDENT) stay in `Android/data/io.github.jonathangtd.bimmerdata/files/reprog/` (USB, adb),
   **Export…** copies one anywhere. Nothing is ever written into the ECU.
-- If the ECU refuses to give its memory: **Development session (0x86)**.
+- If the ECU refuses to give its memory, the app opens the development session (0x86) and reads
+  again; still refused on an EMS2000: the security access SEED_KEY mode 7 (the SGBD computes the
+  key; one try only, a wrong key is never sent again), then reads again. The programming session
+  (0x85) is never opened.
 
 ## Hardware
 
