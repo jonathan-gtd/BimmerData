@@ -295,7 +295,7 @@ class CodingViewModel(application: Application) : AndroidViewModel(application) 
         if (!read.complete) throw CodingRefused("the last read is incomplete: read again")
         var after: Map<String, ByteArray> = read.blocks
         for ((i, v) in s.edits) after = m.encode(after, m.parameters[i], v)
-        CodingPlan.of(m, read.blocks, after)
+        CodingPlan.of(m, read.blocks, after, computedFsw = s.keywords.computed)
     }
 
     /** The write of [backup] over the data read (restore), or the reason it is not possible. */
@@ -307,7 +307,7 @@ class CodingViewModel(application: Application) : AndroidViewModel(application) 
         if (backup.fileName != m.fileName || backup.codingIndex != s.identity?.codingIndex) {
             throw CodingRefused("backup of ${backup.fileName}, the ECU is ${m.fileName}")
         }
-        CodingPlan.of(m, read.blocks, backup.bytes().filterKeys { it in read.blocks }, restore = true)
+        CodingPlan.of(m, read.blocks, backup.bytes().filterKeys { it in read.blocks }, restore = true, computedFsw = s.keywords.computed)
     }
 
     /** Writes [plan] (the user confirmed it in a dialog), then reads everything again. */

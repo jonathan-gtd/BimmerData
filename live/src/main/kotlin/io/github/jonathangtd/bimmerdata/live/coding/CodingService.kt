@@ -76,14 +76,98 @@ data class BlockWrite(val block: CodingBlock, val ok: Boolean, val message: Stri
  * again at the end ([after], null when that read failed), so the screen always shows the ECU as
  * it is. [refused]: nothing was sent (checks before writing).
  */
-data class WriteReport(val blocks: List<BlockWrite>, val after: CodingRead?, val refused: String? = null) {
-    val ok: Boolean get() = refused == null && blocks.isNotEmpty() && blocks.all { it.ok }
+data class WriteReport(
+    val blocks: List<BlockWrite>,
+    val after: CodingRead?,
+    val refused: String? = null,
+    /** The final read compared with what the ECU must hold now ([CodingPlan.verify]); null when nothing was written. */
+    val verification: CodingVerification? = null,
+) {
+    val ok: Boolean get() = refused == null && blocks.isNotEmpty() && blocks.all { it.ok } && verification?.ok == true
+}
+
+/**
+ * The coding read again after a write, compared with what the ECU must hold: the new values in the
+ * blocks written, every other block unchanged byte for byte.
+ */
+data class CodingVerification(
+    /** Blocks read again and compared. */
+    val blocksChecked: Int,
+    /** Parameters whose value changed as planned. */
+    val changed: List<CodingParameter>,
+    /** What does not match: block not read, parameter with another value, untouched block that changed. */
+    val problems: List<Problem>,
+    /** Parameters computed by the SGBD / ECU in the blocks written (checksums): not compared. */
+    val recomputed: List<CodingParameter> = emptyList(),
+) {
+    val ok: Boolean get() = problems.isEmpty()
+
+    enum class Kind { NotReadAgain, ParameterDiffers, BlockChanged }
+
+    /** One mismatch: [parameter] null for a whole block (not read again, or changed although not written). */
+    data class Problem(val kind: Kind, val block: CodingBlock, val parameter: CodingParameter?, val expected: ByteArray?, val found: ByteArray?, val text: String)
 }
 
 class CodingRefused(message: String) : Exception(message)
 
 /** Which blocks a write would change, after the safety checks (pure, see [of]). */
-class CodingPlan private constructor(val module: CodingModule, val changes: List<Change>) {
+class CodingPlan private constructor(
+    val module: CodingModule,
+    val changes: List<Change>,
+    /** Every block as read before the write (block key -> bytes). */
+    val before: Map<String, ByteArray>,
+    /** Parameters the SGBD or the ECU computes itself (checksums, FSW ids): not compared after the write. */
+    val computedFsw: Set<Int>,
+) {
+    /** Bits of a block the write must leave as planned: the parameters, minus the computed ones. */
+    fun checkedMask(blockIndex: Int): ByteArray = parameterMask(module, blockIndex) { it.fswId !in computedFsw }
+
+    /** What the ECU must hold after the write: [before] with the changed blocks replaced. */
+    val expected: Map<String, ByteArray> get() = before + changes.associate { it.block.key to it.after }
+
+    /**
+     * Compares [read] (the coding read again after the write) with [expected]: in the blocks written,
+     * every parameter must have its new value (bits outside the parameters may be set by the SGBD,
+     * e.g. a checksum byte); every other block must be unchanged byte for byte.
+     */
+    fun verify(read: CodingRead): CodingVerification {
+        val problems = ArrayList<CodingVerification.Problem>()
+        val changedKeys = changes.map { it.block.key }.toSet()
+        val expect = expected
+        var checked = 0
+        for (block in module.blocks) {
+            val want = expect[block.key] ?: continue
+            val got = read.blocks[block.key]
+            if (got == null) {
+                problems += CodingVerification.Problem(CodingVerification.Kind.NotReadAgain, block, null, want, null, "not read again (${read.errors[block.key] ?: "?"})")
+                continue
+            }
+            checked++
+            if (block.key !in changedKeys) {
+                if (!got.contentEquals(want)) problems += CodingVerification.Problem(CodingVerification.Kind.BlockChanged, block, null, want, got, "changed although not written")
+            }
+        }
+        val changed = ArrayList<CodingParameter>()
+        val recomputed = ArrayList<CodingParameter>()
+        for (p in module.parameters) {
+            val key = module.blocks[p.location.block].key
+            if (key !in changedKeys || read.blocks[key] == null) continue
+            if (p.fswId in computedFsw) {
+                recomputed += p
+                continue
+            }
+            val want = module.decode(p, expect)
+            val got = module.decode(p, read.blocks)
+            val wasBefore = module.decode(p, before)
+            if (!got.raw.contentEquals(want.raw)) {
+                problems += CodingVerification.Problem(CodingVerification.Kind.ParameterDiffers, module.blocks[p.location.block], p, want.raw, got.raw, "other value than written")
+            } else if (!want.raw.contentEquals(wasBefore.raw)) {
+                changed += p
+            }
+        }
+        return CodingVerification(checked, changed, problems, recomputed)
+    }
+
     class Change(val block: CodingBlock, val before: ByteArray, val after: ByteArray) {
         /** Offsets of the bytes that change. */
         val changedBytes: List<Int> get() = before.indices.filter { before[it] != after[it] }
@@ -93,11 +177,11 @@ class CodingPlan private constructor(val module: CodingModule, val changes: List
 
     companion object {
         /** Bits of a block covered by the parameters of the data (the only ones a normal write may change). */
-        fun parameterMask(module: CodingModule, blockIndex: Int): ByteArray {
+        fun parameterMask(module: CodingModule, blockIndex: Int, include: (CodingParameter) -> Boolean = { true }): ByteArray {
             val mask = ByteArray(module.blocks[blockIndex].length)
             for (p in module.parameters) {
                 val loc = p.location
-                if (loc.block != blockIndex) continue
+                if (loc.block != blockIndex || !include(p)) continue
                 for (i in 0 until loc.length) {
                     val m = if (loc.masks.isEmpty()) 0xFF else loc.masks[i % loc.masks.size]
                     mask[loc.offset + i] = (mask[loc.offset + i].toInt() or m).toByte()
@@ -112,7 +196,13 @@ class CodingPlan private constructor(val module: CodingModule, val changes: List
          * checked against the SGBDs), same lengths, and - unless [restore] - only bits that belong
          * to a parameter. Throws [CodingRefused] otherwise.
          */
-        fun of(module: CodingModule, before: Map<String, ByteArray>, after: Map<String, ByteArray>, restore: Boolean = false): CodingPlan {
+        fun of(
+            module: CodingModule,
+            before: Map<String, ByteArray>,
+            after: Map<String, ByteArray>,
+            restore: Boolean = false,
+            computedFsw: Set<Int> = emptySet(),
+        ): CodingPlan {
             if (!module.blockAddressing) throw CodingRefused("${module.fileName}: free addressing, writing is not supported")
             val changes = ArrayList<Change>()
             module.blocks.forEachIndexed { index, block ->
@@ -131,7 +221,7 @@ class CodingPlan private constructor(val module: CodingModule, val changes: List
                 }
                 changes += Change(block, b.copyOf(), a.copyOf())
             }
-            return CodingPlan(module, changes)
+            return CodingPlan(module, changes, before.mapValues { it.value.copyOf() }, computedFsw)
         }
     }
 }
@@ -146,12 +236,14 @@ class CodingPlan private constructor(val module: CodingModule, val changes: List
  *   duration, nothing else goes on the line between their telegrams;
  * - every block is read twice and the two reads must agree (else read again, [ReadAttempts] times);
  * - a write cannot be cancelled once started (leaving the screen does not stop it half way);
- * - before writing: ignition not off, same coding index, every block still as read;
+ * - before writing: a K+DCAN cable with the ignition on (never a Bluetooth adapter, which cannot
+ *   tell the ignition and may drop the link), same coding index, every block still as read;
  * - each block is written whole (with the SafetyGuard's coding permission for that job only),
  *   read back and compared on the parameter bits. When the write job fails, the block is read to
  *   know what the ECU holds: the new data (done), the old data (written once more), anything else
  *   (stop: restore the backup);
- * - the whole coding is read again at the end.
+ * - the whole coding is read again at the end and checked ([CodingPlan.verify]): the new values
+ *   in the blocks written, every other block unchanged.
  */
 class CodingService(private val cable: CableExecutor, private val label: String = "Coding") {
 
@@ -245,7 +337,12 @@ class CodingService(private val cable: CableExecutor, private val label: String 
     private fun writeAll(a: CableAccess, sgbd: String, plan: CodingPlan, expectedIndex: Int): WriteReport {
         val module = plan.module
         val obd = a.iface as? EdInterfaceObd
-        if (obd?.readIgnitionLine() == false) return WriteReport(emptyList(), null, "ignition off: switch the ignition on")
+        // writing needs a cable that tells the ignition (K+DCAN: DSR line), never a Bluetooth adapter
+        when (obd?.readIgnitionLine()) {
+            null -> return WriteReport(emptyList(), null, "writing the coding needs the K+DCAN USB cable (ignition line): not over Bluetooth")
+            false -> return WriteReport(emptyList(), null, "ignition off: switch the ignition on")
+            true -> Unit
+        }
         val ident = identify(a, sgbd)
         if (ident.codingIndex != expectedIndex) {
             return WriteReport(emptyList(), null, "coding index ${ident.codingIndex?.let { "%02X".format(it) } ?: "? (${ident.error})"} instead of %02X: read again".format(expectedIndex))
@@ -259,17 +356,19 @@ class CodingService(private val cable: CableExecutor, private val label: String 
         val guard = obd?.safetyGuard
         val out = ArrayList<BlockWrite>()
         for (change in plan.changes) {
-            val result = writeBlock(a, sgbd, module, change, guard)
+            val result = writeBlock(a, sgbd, plan, change, guard)
             out += result
             if (!result.ok) break
         }
+        // read everything again and check it against what the ECU must hold now
         val after = readAll(a, sgbd, module)
-        return WriteReport(out, after)
+        return WriteReport(out, after, verification = plan.verify(after))
     }
 
-    private fun writeBlock(a: CableAccess, sgbd: String, module: CodingModule, change: CodingPlan.Change, guard: SafetyGuard?): BlockWrite {
+    private fun writeBlock(a: CableAccess, sgbd: String, plan: CodingPlan, change: CodingPlan.Change, guard: SafetyGuard?): BlockWrite {
+        val module = plan.module
         val block = change.block
-        val mask = CodingPlan.parameterMask(module, module.blocks.indexOf(block))
+        val mask = plan.checkedMask(module.blocks.indexOf(block))
         fun written(data: ByteArray) = data.indices.all { i -> (data[i].toInt() and mask[i].toInt()) == (change.after[i].toInt() and mask[i].toInt()) }
         var status = ""
         for (attempt in 1..WriteAttempts) {
