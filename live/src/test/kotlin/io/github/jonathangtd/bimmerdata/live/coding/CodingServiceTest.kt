@@ -104,6 +104,10 @@ class CodingServiceTest {
         assertArrayEquals(plan.changes.single().after, s.sim.codingBlocks[block.number!!.toInt()])
         assertFalse(s.iface.safetyGuard.codingWrite, "permission dropped after the job")
         assertTrue(report.after!!.complete)
+        val v = report.verification!!
+        assertTrue(v.ok, v.problems.toString())
+        assertEquals(module.blocks.size, v.blocksChecked, "every block read again and compared")
+        assertEquals(1, v.changed.size)
         val values = module.decode(report.after!!.blocks)
         assertTrue(values.any { (it as? CodingModule.Value.Chosen)?.option?.pswId == newPsw })
         // only the changed block is written: one 09 telegram
@@ -160,6 +164,41 @@ class CodingServiceTest {
         assertFalse(report.ok)
         assertTrue(report.blocks.single().message.contains("kept its data"), report.blocks.single().message)
         assertArrayEquals(read.blocks[plan.changes.single().block.key], report.after!!.blocks[plan.changes.single().block.key], "the final read shows the ECU as it is")
+        assertFalse(report.verification!!.ok, "the verification says it too")
+        assertTrue(report.verification!!.problems.isNotEmpty())
+    }
+
+    @Test
+    fun `no write over a Bluetooth adapter, nor with the ignition off`() = runBlocking {
+        val s = setup("KMB")
+        val module = s.module()
+        s.fill(module)
+        val read = CodingService(s.cable).read(s.sgbd, module)
+        val (plan, _) = s.planOne(module, read)
+        val nr = plan.changes.single().block.number!!.toInt()
+        val before = s.sim.codingBlocks[nr]!!.copyOf()
+
+        // the same ECUs through a Deep OBD Bluetooth adapter: reading works, writing is refused
+        val adapter = io.github.jonathangtd.bimmerdata.ediabas.sim.DeepObdAdapterSimulator(s.sim.kLine(realisticTiming = false))
+        val bt = EdInterfaceObd(io.github.jonathangtd.bimmerdata.ediabas.deepobd.DeepObdPort(adapter))
+        val ed = EdiabasNet("EcuPath=${LiveTestData.ecuDirWith("${s.sgbd}.prg").path}")
+        ed.edInterfaceClass = bt
+        assertTrue(bt.interfaceConnect())
+        val service = CodingService(DirectCable(ed, bt))
+        assertTrue(service.read(s.sgbd, module).complete, "reading over Bluetooth")
+        val report = service.write(s.sgbd, plan, UserConfirmation("coding"), s.index())
+        assertTrue(report.refused!!.contains("K+DCAN"), report.refused)
+        assertArrayEquals(before, s.sim.codingBlocks[nr], "nothing written")
+
+        // the cable with the ignition off (DSR low): refused
+        val line = s.sim.kLine(realisticTiming = false).also { it.dsrState = false }
+        val off = EdInterfaceObd(line)
+        val ed2 = EdiabasNet("EcuPath=${LiveTestData.ecuDirWith("${s.sgbd}.prg").path}")
+        ed2.edInterfaceClass = off
+        assertTrue(off.interfaceConnect())
+        val r2 = CodingService(DirectCable(ed2, off)).write(s.sgbd, plan, UserConfirmation("coding"), s.index())
+        assertTrue(r2.refused!!.contains("ignition off"), r2.refused)
+        assertArrayEquals(before, s.sim.codingBlocks[nr], "nothing written")
     }
 
     @Test
@@ -173,7 +212,17 @@ class CodingServiceTest {
         assertTrue(read.complete, read.errors.toString())
         assertArrayEquals(s.sim.emsConfig, read.blocks[block.key])
         val words = s.chassis.keywords()
-        module.decode(read.blocks).forEach { v ->
+        // change one value: the SGBD computes the CHECKSUM byte itself, the verification leaves it out
+        val i = module.parameters.indexOfFirst { p -> p is CodingParameter.Choice && p.options.size >= 2 && (module.decode(p, read.blocks) as CodingModule.Value.Chosen).option != null }
+        val p = module.parameters[i] as CodingParameter.Choice
+        val now = (module.decode(p, read.blocks) as CodingModule.Value.Chosen).option
+        val plan = CodingPlan.of(module, read.blocks, module.encode(read.blocks, p, p.options.first { it !== now }.data), computedFsw = words.computed)
+        assertTrue(words.computed.isNotEmpty(), "CHECKSUM keyword")
+        val report = service.write(s.sgbd, plan, UserConfirmation("coding"), s.index())
+        println("EMS write: ${report.blocks} ${report.verification}")
+        assertTrue(report.ok, report.toString())
+        assertTrue(report.verification!!.recomputed.isNotEmpty(), "the checksum is listed as recomputed")
+        module.decode(report.after!!.blocks).forEach { v ->
             val text = when (v) {
                 is CodingModule.Value.Chosen -> v.option?.let { words.value(it.pswId) } ?: "? ${v.raw.hex()}"
                 is CodingModule.Value.Plain -> "${v.number}"

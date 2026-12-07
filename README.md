@@ -110,8 +110,8 @@ sets `22` / `2E` $3000-$3EFF), checked in simulation with the real SGBDs.
 
 Reliability: a coding read and a coding write are each one operation on the cable (the live
 reading stops for their whole duration); every block is read twice and both reads must agree; a
-write cannot be interrupted once started (the screen stays on, Back is disabled), is refused with
-the ignition off (K+DCAN), and after a failed write job the block is read to know what the ECU
+write cannot be interrupted once started (the screen stays on, Back is disabled), needs the
+K+DCAN USB cable with the ignition on (never a Bluetooth adapter), and after a failed write job the block is read to know what the ECU
 holds (written, unchanged: written once more, anything else: stop and restore the backup). The
 whole coding is read again after every write.
 

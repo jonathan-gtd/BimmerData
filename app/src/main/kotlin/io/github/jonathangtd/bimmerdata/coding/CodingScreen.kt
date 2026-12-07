@@ -162,11 +162,7 @@ fun CodingContent(state: CodingUiState, actions: CodingActions, initialFilter: S
         }
         item(key = "actions") { EcuActions(state, actions, onWrite = { confirm = actions.plan().fold({ it to null }, { null to (it.message ?: it.javaClass.simpleName) }) }) }
         state.writeResult?.takeIf { it.refused == null }?.let { r ->
-            item(key = "result") {
-                val failed = r.blocks.firstOrNull { !it.ok }
-                if (failed == null) Banner(stringResource(R.string.coding_result_ok), Cockpit.Accent, null)
-                else Banner(stringResource(R.string.coding_result_failed, "${failed.block.name}: ${failed.message}"), Cockpit.Danger, null)
-            }
+            item(key = "result") { WriteResultCard(r, state, texts) }
         }
         item(key = "tabs") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -296,6 +292,9 @@ fun CodingContent(state: CodingUiState, actions: CodingActions, initialFilter: S
 
 /** Names and values as shown: keyword, NcsDummy translation when there is one. */
 internal class CodingTexts(private val state: CodingUiState) {
+    /** Parameters the ECU computes itself (checksums): never edited by hand. */
+    val computed: Set<Int> get() = state.keywords.computed
+
     fun keyword(m: CodingModule, i: Int): String = state.keywords.function(m.parameters[i].fswId)
     fun name(m: CodingModule, i: Int): String = keyword(m, i)
     fun translation(m: CodingModule, i: Int): String? = state.translations.of(keyword(m, i))
@@ -485,6 +484,57 @@ private fun EcuActions(state: CodingUiState, actions: CodingActions, onWrite: ()
     }
 }
 
+/** After a write: each block written, then the verification of the coding read again. */
+@Composable
+private fun WriteResultCard(r: io.github.jonathangtd.bimmerdata.live.coding.WriteReport, state: CodingUiState, texts: CodingTexts) {
+    val v = r.verification
+    val color = if (r.ok) Cockpit.Accent else Cockpit.Danger
+    Surface(Modifier.fillMaxWidth(), color = color.copy(alpha = 0.10f), shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, color.copy(alpha = 0.6f))) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val failed = r.blocks.firstOrNull { !it.ok }
+            Text(
+                when {
+                    r.ok -> stringResource(R.string.coding_result_ok)
+                    failed != null -> stringResource(R.string.coding_result_failed, "${failed.block.name}: ${failed.message}")
+                    else -> stringResource(R.string.coding_verify_failed)
+                },
+                color = color, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+            )
+            val m = state.module
+            val after = r.after
+            if (v != null && m != null && after != null) {
+                Text(
+                    if (v.ok) stringResource(R.string.coding_verify_summary, v.blocksChecked, v.changed.size)
+                    else stringResource(R.string.coding_verify_summary_problems, v.blocksChecked, v.problems.size),
+                    color = Cockpit.Text, fontSize = 13.sp,
+                )
+                v.changed.forEach { p ->
+                    val i = m.parameters.indexOf(p)
+                    if (i >= 0) Text("✓ ${texts.keyword(m, i)} = ${texts.value(m.decode(p, after.blocks))}", color = Cockpit.Text, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                }
+                v.problems.forEach { pb ->
+                    val name = pb.parameter?.let { p -> m.parameters.indexOf(p).takeIf { it >= 0 }?.let { texts.keyword(m, it) } } ?: pb.block.name
+                    val foundText = pb.found?.let { f -> pb.expected?.let { e -> stringResource(R.string.coding_verify_bytes, hexShort(f), hexShort(e)) } ?: hexShort(f) }
+                    val bytes = foundText?.let { " ($it)" } ?: (if (pb.kind == io.github.jonathangtd.bimmerdata.live.coding.CodingVerification.Kind.NotReadAgain) " (" + pb.text.substringAfter('(').substringBeforeLast(')') + ")" else "")
+                    val what = stringResource(
+                        when (pb.kind) {
+                            io.github.jonathangtd.bimmerdata.live.coding.CodingVerification.Kind.NotReadAgain -> R.string.coding_verify_not_read
+                            io.github.jonathangtd.bimmerdata.live.coding.CodingVerification.Kind.ParameterDiffers -> R.string.coding_verify_differs
+                            io.github.jonathangtd.bimmerdata.live.coding.CodingVerification.Kind.BlockChanged -> R.string.coding_verify_block_changed
+                        },
+                    )
+                    Text("✗ $name : $what$bytes", color = Cockpit.Danger, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                }
+                if (v.recomputed.isNotEmpty()) {
+                    val names = v.recomputed.joinToString { p -> m.parameters.indexOf(p).let { if (it >= 0) texts.keyword(m, it) else "${p.fswId}" } }
+                    Text(stringResource(R.string.coding_verify_recomputed, names), color = Cockpit.Muted, fontSize = 12.sp)
+                }
+            }
+            if (v?.ok != true) Text(stringResource(R.string.coding_verify_advice), color = Cockpit.Warning, fontSize = 13.sp)
+        }
+    }
+}
+
 @Composable
 private fun TabChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Surface(
@@ -502,7 +552,7 @@ private fun TabChip(text: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun ParameterRow(m: CodingModule, i: Int, v: CodingModule.Value, edit: ByteArray?, editable: Boolean, texts: CodingTexts, onClick: () -> Unit) {
     val p = m.parameters[i]
-    val canEdit = editable && v !is CodingModule.Value.Missing && when (p) {
+    val canEdit = editable && v !is CodingModule.Value.Missing && p.fswId !in texts.computed && when (p) {
         is CodingParameter.Choice -> p.options.size > 1 || (v as? CodingModule.Value.Chosen)?.option == null && p.options.isNotEmpty()
         is CodingParameter.Direct -> (v as? CodingModule.Value.Plain)?.number != null && p.location.length <= 4 && p.unit != 'a'
     }

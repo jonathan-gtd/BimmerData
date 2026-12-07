@@ -88,6 +88,29 @@ class CodingScreenshotTest {
     @Test
     fun filtered() = capture("coding_filter.png") { CodingContent(state(), CodingActions(onBack = {}), initialFilter = "tacho") }
 
+    private fun written(ok: Boolean): CodingUiState {
+        val base = state()
+        val m = base.module!!
+        val before = base.read!!.blocks
+        var after = before
+        for ((i, v) in base.edits) after = m.encode(after, m.parameters[i], v)
+        val plan = io.github.jonathangtd.bimmerdata.live.coding.CodingPlan.of(m, before, after)
+        val reread = if (ok) after else before
+        val read = CodingRead(m, reread, emptyMap())
+        val block = plan.changes.single().block
+        val report = io.github.jonathangtd.bimmerdata.live.coding.WriteReport(
+            listOf(io.github.jonathangtd.bimmerdata.live.coding.BlockWrite(block, ok, if (ok) "OK" else "not written (OKAY): the ECU kept its data")),
+            read, verification = plan.verify(read),
+        )
+        return base.copy(read = read, edits = if (ok) emptyMap() else base.edits, writeResult = report)
+    }
+
+    @Test
+    fun writtenOk() = capture("coding_written_ok.png") { CodingContent(written(true), CodingActions(onBack = {})) }
+
+    @Test
+    fun writtenFailed() = capture("coding_written_failed.png") { CodingContent(written(false), CodingActions(onBack = {})) }
+
     @Test
     fun noData() = capture("coding_nodata.png") { CodingContent(CodingUiState(loading = false), CodingActions(onBack = {})) }
 }

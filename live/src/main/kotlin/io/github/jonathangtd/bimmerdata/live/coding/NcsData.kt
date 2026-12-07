@@ -93,6 +93,11 @@ class NcsKeywords(val functions: Map<Int, String>, val values: Map<Int, String>)
     fun function(id: Int): String = functions[id] ?: "FSW_%04X".format(id)
     fun value(id: Int): String = values[id] ?: "PSW_%04X".format(id)
     val isEmpty: Boolean get() = functions.isEmpty()
+
+    /** Parameters the SGBD / ECU computes itself when coding (checksums): ids of their keywords. */
+    val computed: Set<Int> by lazy {
+        functions.filterValues { Regex("CHECKSUM|CHECK_SUM|PRUEFSUMME|CHKSUM|CRC", RegexOption.IGNORE_CASE).containsMatchIn(it) }.keys
+    }
 }
 
 /**

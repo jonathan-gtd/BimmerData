@@ -105,6 +105,36 @@ class CodingModuleTest {
     }
 
     @Test
+    fun `verification of the coding read again after a write`() {
+        val m = module()
+        val after = m.encode(data, onOff, b(0)) // B1 byte 1: 0x08 -> 0x00
+        val plan = CodingPlan.of(m, data, after)
+        val good = plan.verify(CodingRead(m, after, emptyMap()))
+        assertTrue(good.ok, good.problems.toString())
+        assertEquals(3, good.blocksChecked)
+        assertEquals(listOf<CodingParameter>(onOff), good.changed)
+
+        // the parameter did not take its new value
+        val notWritten = plan.verify(CodingRead(m, data, emptyMap()))
+        assertEquals(onOff, notWritten.problems.single().parameter)
+        // a block that was not written changed
+        val other = plan.verify(CodingRead(m, after + ("B2" to b(1, 2, 3, 5)), emptyMap()))
+        assertEquals("Table", other.problems.single().block.name)
+        assertEquals(null, other.problems.single().parameter)
+        // a block not read again
+        val missing = plan.verify(CodingRead(m, after - "B0", mapOf("B0" to "no answer")))
+        assertEquals("Type", missing.problems.single().block.name)
+
+        // a checksum the ECU computes (here: the direct value at byte 4) is not compared
+        val withSum = CodingPlan.of(m, data, after, computedFsw = setOf(number.fswId))
+        val recomputed = after + ("B1" to after["B1"]!!.copyOf().also { it[4] = 0x7E })
+        val v = withSum.verify(CodingRead(m, recomputed, emptyMap()))
+        assertTrue(v.ok, v.problems.toString())
+        assertEquals(listOf<CodingParameter>(number), v.recomputed)
+        assertTrue(plan.verify(CodingRead(m, recomputed, emptyMap())).problems.any { it.parameter == number }, "compared when not declared computed")
+    }
+
+    @Test
     fun `coding buffer of a block`() {
         val buf = CodingBuffer.build(module(), blocks[1], b(1, 2, 3, 4, 5, 6))
         assertEquals("01 02 01 01 00 00 00 00 00 00 00 00 00 06 00 03 00 00 01 00 00 01 02 03 04 05 06 03", buf.hex())
