@@ -69,7 +69,7 @@ class DisconnectTest {
     )
 
     @Test
-    fun `a connect that hangs ends at once and no other is tried`() = runBlocking {
+    fun `a connect that hangs ends at once and no other is tried`(): Unit = runBlocking {
         val port = Hanging(line())
         val engine = engine(port)
         try {
@@ -91,7 +91,7 @@ class DisconnectTest {
     }
 
     @Test
-    fun `a running job is cut and the cable is not opened again`() = runBlocking {
+    fun `a running job is cut and the cable is not opened again`(): Unit = runBlocking {
         val port = Counting(line())
         val engine = engine(port)
         try {
