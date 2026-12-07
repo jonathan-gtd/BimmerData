@@ -42,11 +42,17 @@ object Ems2000Image {
         val ok: Boolean get() = image != null && sums.isNotEmpty() && sums.all { it.ok }
     }
 
+    /** [raw] (address order) with offset = address modulo 0x80000. */
+    fun moduloOrder(raw: ByteArray): ByteArray {
+        val modulo = ByteArray(Size)
+        for (i in 0 until Size) modulo[((FlashStart + i) % Size).toInt()] = raw[i]
+        return modulo
+    }
+
     /** [raw]: the 512 kB read at 0x70000-0xEFFFF in address order. */
     fun check(raw: ByteArray): Check {
         require(raw.size == Size) { "${raw.size} bytes, 512 kB expected" }
-        val modulo = ByteArray(Size)
-        for (i in 0 until Size) modulo[((FlashStart + i) % Size).toInt()] = raw[i]
+        val modulo = moduloOrder(raw)
         val (image, order) = when {
             hasCrcTable(modulo) -> modulo to "modulo"
             hasCrcTable(raw) -> raw to "raw"

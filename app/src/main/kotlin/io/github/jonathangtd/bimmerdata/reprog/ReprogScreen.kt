@@ -270,6 +270,13 @@ private fun ReadCard(r: FlashReadRecord, actions: ReprogActions, onDelete: (Flas
             if (r.order != null) Text(stringResource(if (r.order == "modulo") R.string.reprog_order_modulo else R.string.reprog_order_raw), color = Cockpit.Muted, fontSize = 12.sp)
             if (r.checked) {
                 r.sums.forEach { s ->
+                    if (s.unknownHeader) {
+                        Text(
+                            "? " + stringResource(R.string.reprog_sum_unknown, stringResource(when (s.name) { "boot" -> R.string.reprog_sum_boot; "program" -> R.string.reprog_sum_program; else -> R.string.reprog_sum_calibration })),
+                            color = Cockpit.Warning, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
+                        )
+                        return@forEach
+                    }
                     Text(
                         (if (s.ok) "✓ " else "✗ ") + stringResource(R.string.reprog_sum, stringResource(when (s.name) { "boot" -> R.string.reprog_sum_boot; "program" -> R.string.reprog_sum_program; else -> R.string.reprog_sum_calibration }), "%04X".format(s.computed and 0xFFFF), "%04X".format(s.stored)),
                         color = if (s.ok) Cockpit.Text else Cockpit.Danger, fontSize = 12.sp, fontFamily = FontFamily.Monospace,
@@ -277,6 +284,7 @@ private fun ReadCard(r: FlashReadRecord, actions: ReprogActions, onDelete: (Flas
                 }
             } else if (r.sgbd.contains("ems2k", ignoreCase = true)) {
                 Text(stringResource(R.string.reprog_no_crc_table), color = Cockpit.Warning, fontSize = 12.sp)
+                r.rawFile?.let { Text(it, color = Cockpit.Muted, fontSize = 12.sp, fontFamily = FontFamily.Monospace) }
             }
             r.ident.firstOrNull { it.first == "ID_BMW_NR" }?.let { Text("ID_BMW_NR ${it.second}", color = Cockpit.Muted, fontSize = 12.sp) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
