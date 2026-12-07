@@ -7,8 +7,6 @@
     <string name="reprog_range">Flash %1$s-%2$s (%3$s), %4$s by %5$d bytes</string>
     <string name="reprog_estimate">About %1$s with the K+DCAN cable (each block read twice).</string>
     <string name="reprog_before">Battery charger connected, ignition on, engine off. Nothing is written into the ECU: its memory is only read.</string>
-    <string name="reprog_dev_session">Development session (0x86)</string>
-    <string name="reprog_dev_session_hint">Only if the ECU refuses to give its memory.</string>
     <string name="reprog_read">Read the flash</string>
     <string name="reprog_resume">Resume the read (%1$d %%)</string>
     <string name="reprog_restart">Start again</string>
@@ -33,4 +31,7 @@
     <string name="reprog_sum_program">program</string>
     <string name="reprog_sum_calibration">calibration</string>
     <string name="reprog_sum_unknown">%1$s sum: header not recognized (not computed)</string>
+    <string name="reprog_access_hint">If the DME refuses to give its memory: development session (0x86), then the security access SEED_KEY (mode 7, one try), done by the app.</string>
+    <string name="reprog_step_session">Memory refused: development session (0x86) opened, reading again…</string>
+    <string name="reprog_step_key">Memory still refused: security access (SEED_KEY mode 7, one try)…</string>
 </resources>

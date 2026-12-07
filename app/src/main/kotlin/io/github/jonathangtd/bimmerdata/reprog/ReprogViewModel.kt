@@ -41,7 +41,8 @@ data class ReprogUiState(
     /** Blocks already read of the selected ECU (a read cut short): resumes there. */
     val resumeDone: Int = 0,
     val resumeTotal: Int = 0,
-    val developmentSession: Boolean = false,
+    /** What was done after a refusal of the memory read (null: nothing). */
+    val accessStep: FlashReader.AccessStep? = null,
     val reading: Boolean = false,
     val progress: FlashReadProgress? = null,
     val startedAtMs: Long = 0,
@@ -118,8 +119,6 @@ class ReprogViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun setDevelopmentSession(on: Boolean) = _state.update { it.copy(developmentSession = on) }
-
     fun dismissMessage() = _state.update { it.copy(message = null) }
 
     /** Reads the flash of the selected ECU (resumes a read cut short unless [restart]). */
@@ -138,17 +137,11 @@ class ReprogViewModel(application: Application) : AndroidViewModel(application) 
                 if (restart) withContext(Dispatchers.IO) { store.dropPartial(p.sgbd, carId, p.flashStart, p.flashEnd) }
                 val (state, started) = withContext(Dispatchers.IO) { store.partial(p.sgbd, carId, p.flashStart, p.flashEnd, p.maxBlock) }
                 val startedAt = started ?: System.currentTimeMillis()
-                _state.update { it.copy(reading = true, message = null, last = null, startedAtMs = System.currentTimeMillis(), progress = FlashReadProgress(state.done.cardinality(), state.blocks, 0, p.flashStart)) }
+                _state.update { it.copy(reading = true, accessStep = null, message = null, last = null, startedAtMs = System.currentTimeMillis(), progress = FlashReadProgress(state.done.cardinality(), state.blocks, 0, p.flashStart)) }
                 val ident = reader.ident(p.sgbd)
-                if (s.developmentSession) {
-                    reader.session(p.sgbd, 0x86)?.let { err ->
-                        _state.update { it.copy(reading = false, message = "Development session (0x86): $err") }
-                        return@launch
-                    }
-                }
                 saveState = { store.savePartial(p.sgbd, carId, state, startedAt) }
                 var sinceSave = 0
-                val end = reader.read(p, state) { progress ->
+                val end = reader.readWithAccess(p, state, onStep = { step -> _state.update { it.copy(accessStep = step) } }) { progress ->
                     _state.update { it.copy(progress = progress) }
                     if (++sinceSave >= 32) {
                         sinceSave = 0
@@ -164,7 +157,14 @@ class ReprogViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     FlashReadEnd.Cancelled -> _state.update { it.copy(reading = false, message = "Read stopped: it resumes where it stopped") }
                     is FlashReadEnd.Refused -> _state.update {
-                        it.copy(reading = false, message = "The ECU refuses to give its memory at %06X (%s). Try the development session (0x86).".format(end.address, end.status))
+                        it.copy(
+                            reading = false,
+                            message = if (end.keyRefused) {
+                                "The DME refused the security access (%s). Not tried again: wrong keys can lock it for a while. It may want the programming session (0x85) first, which is not opened.".format(end.status)
+                            } else {
+                                "The ECU refuses to give its memory at %06X (%s), even in development session.".format(end.address, end.status)
+                            },
+                        )
                     }
                     is FlashReadEnd.Failed -> _state.update {
                         it.copy(reading = false, message = "Read stopped at %06X: %s. Check the cable and the ignition, then resume.".format(end.address, end.reason))

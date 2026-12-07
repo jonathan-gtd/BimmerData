@@ -18,14 +18,33 @@ package io.github.jonathangtd.bimmerdata.ediabas
  * actuator control (0x30) stay allowed. DS2 telegrams: see [checkDs2Telegram].
  *
  * [codingWrite] lets the coding data writes through (KWP 0x2E / 0x3B, DS2 command 0x09) for the
- * time of one coding job, after the user confirmed it; flashing, memory writes, security access,
- * the programming session and the other DS2 writes stay blocked.
+ * time of one coding job, after the user confirmed it; [securityAccess] lets 0x27 through for the
+ * time of one SEED_KEY job (memory read of a DME that asks for it). Flashing, memory writes, the
+ * programming session and the other DS2 writes stay blocked in both cases.
  */
 class SafetyGuard(@Volatile var allowDangerous: Boolean = false) {
 
     /** Set by the coding screen around one coding write job only (see [withCodingWrite]). */
     @Volatile var codingWrite: Boolean = false
         private set
+
+    /** Set around one security access job only (see [withSecurityAccess]). */
+    @Volatile var securityAccess: Boolean = false
+        private set
+
+    /**
+     * Runs [block] (a SEED_KEY job, e.g. to read the memory of a DME that refuses it) with the
+     * security access (0x27) allowed; flashing, memory writes and the programming session stay
+     * blocked, and 0x27 is blocked again afterwards.
+     */
+    fun <T> withSecurityAccess(block: () -> T): T {
+        securityAccess = true
+        try {
+            return block()
+        } finally {
+            securityAccess = false
+        }
+    }
 
     /** Runs [block] with the coding data writes allowed, and blocks them again afterwards. */
     fun <T> withCodingWrite(block: () -> T): T {
@@ -42,6 +61,7 @@ class SafetyGuard(@Volatile var allowDangerous: Boolean = false) {
         if (allowDangerous || length <= 0) return null
         val sid = data[offset].toInt() and 0xFF
         if (codingWrite && (sid == 0x2E || sid == 0x3B)) return null
+        if (securityAccess && sid == 0x27) return null
         val reason = when (sid) {
             0x34 -> "requestDownload (flash)"
             0x35 -> "requestUpload (flash)"

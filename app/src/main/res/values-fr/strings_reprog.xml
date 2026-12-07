@@ -7,8 +7,6 @@
     <string name="reprog_range">Flash %1$s-%2$s (%3$s), %4$s par %5$d octets</string>
     <string name="reprog_estimate">Environ %1$s avec le câble K+DCAN (chaque bloc lu deux fois).</string>
     <string name="reprog_before">Chargeur de batterie branché, contact mis, moteur arrêté. Rien n\'est écrit dans le calculateur : sa mémoire est seulement lue.</string>
-    <string name="reprog_dev_session">Session développement (0x86)</string>
-    <string name="reprog_dev_session_hint">Seulement si le calculateur refuse de donner sa mémoire.</string>
     <string name="reprog_read">Lire la flash</string>
     <string name="reprog_resume">Reprendre la lecture (%1$d %%)</string>
     <string name="reprog_restart">Recommencer</string>
@@ -33,4 +31,7 @@
     <string name="reprog_sum_program">programme</string>
     <string name="reprog_sum_calibration">calibration</string>
     <string name="reprog_sum_unknown">somme %1$s : en-tête non reconnu (non calculée)</string>
+    <string name="reprog_access_hint">Si la DME refuse de donner sa mémoire : session développement (0x86), puis accès de sécurité SEED_KEY (mode 7, un seul essai), faits par l\'appli.</string>
+    <string name="reprog_step_session">Mémoire refusée : session développement (0x86) ouverte, nouvelle lecture…</string>
+    <string name="reprog_step_key">Mémoire toujours refusée : accès de sécurité (SEED_KEY mode 7, un seul essai)…</string>
 </resources>

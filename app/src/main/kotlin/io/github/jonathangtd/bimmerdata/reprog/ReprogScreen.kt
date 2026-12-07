@@ -31,7 +31,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -69,7 +68,6 @@ class ReprogActions(
     val onSelect: (String) -> Unit = {},
     val onRead: (restart: Boolean) -> Unit = {},
     val onCancel: () -> Unit = {},
-    val onDevelopmentSession: (Boolean) -> Unit = {},
     val onExport: (FlashReadRecord) -> Unit = {},
     val onDelete: (FlashReadRecord) -> Unit = {},
     val onDismissMessage: () -> Unit = {},
@@ -98,7 +96,6 @@ fun ReprogScreen(vm: ReprogViewModel = viewModel(), onBack: (() -> Unit)? = null
         state,
         ReprogActions(
             onBack = onBack, onSelect = vm::select, onRead = vm::read, onCancel = vm::cancel,
-            onDevelopmentSession = vm::setDevelopmentSession,
             onExport = { r -> exporting = r; create.launch(r.file) },
             onDelete = vm::delete, onDismissMessage = vm::dismissMessage,
         ),
@@ -205,13 +202,7 @@ private fun EcuCard(state: ReprogUiState, e: ReprogEcu, actions: ReprogActions) 
         if (!state.reading) {
             Text(stringResource(R.string.reprog_estimate, duration(FlashReader.estimateSeconds(p.flashSize, p.maxBlock))), color = Cockpit.Text, fontSize = 13.sp)
             Text(stringResource(R.string.reprog_before), color = Cockpit.Warning, fontSize = 13.sp)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.reprog_dev_session), color = Cockpit.Text, fontSize = 14.sp)
-                    Text(stringResource(R.string.reprog_dev_session_hint), color = Cockpit.Muted, fontSize = 12.sp)
-                }
-                Switch(state.developmentSession, actions.onDevelopmentSession)
-            }
+            if (p.seedKeyMode != null) Text(stringResource(R.string.reprog_access_hint), color = Cockpit.Muted, fontSize = 12.sp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (state.resumeDone > 0) {
                     PillButton(stringResource(R.string.reprog_resume, state.resumeDone * 100 / state.resumeTotal.coerceAtLeast(1)), { actions.onRead(false) }, color = Cockpit.Accent, enabled = state.connected, icon = R.drawable.ic_download)
@@ -225,6 +216,12 @@ private fun EcuCard(state: ReprogUiState, e: ReprogEcu, actions: ReprogActions) 
             val pr = state.progress
             var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
             LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
+            state.accessStep?.let { step ->
+                Text(
+                    stringResource(if (step == FlashReader.AccessStep.DevelopmentSession) R.string.reprog_step_session else R.string.reprog_step_key),
+                    color = Cockpit.Warning, fontSize = 13.sp,
+                )
+            }
             if (pr != null) {
                 val fraction = pr.done.toFloat() / pr.total.coerceAtLeast(1)
                 LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().height(8.dp), color = Cockpit.Accent, trackColor = Cockpit.Border)

@@ -144,6 +144,46 @@ class FlashReaderTest {
     }
 
     @Test
+    fun `memory refused - development session, then SEED_KEY computed by the SGBD`() = runBlocking {
+        val s = sim()
+        val img = rawOf(ems2000Image())
+        s.sim.emsFlash = img
+        val range = { FlashReadState(s.profile.flashStart, s.profile.flashStart + 254 * 3 - 1, 254) }
+
+        // the DME wants the development session only
+        s.sim.memoryAccess = MiniR50Simulator.MemoryAccess.Session
+        val steps1 = ArrayList<FlashReader.AccessStep>()
+        val st1 = range()
+        assertEquals(FlashReadEnd.Complete, s.reader.readWithAccess(s.profile, st1, { steps1 += it }) {})
+        assertEquals(listOf(FlashReader.AccessStep.DevelopmentSession), steps1)
+
+        // the DME wants the security access: the SGBD's SEED_KEY job computes the key, the simulator
+        // checks it with the algorithm of ems2k-r50 (checked there on the 65 536 seeds)
+        val s2 = sim()
+        s2.sim.emsFlash = img
+        s2.sim.memoryAccess = MiniR50Simulator.MemoryAccess.Key
+        for (seed in listOf(0x5A3C, 0x0001, 0xFFFF, 0x3412)) {
+            val s3 = sim()
+            s3.sim.emsFlash = img
+            s3.sim.memoryAccess = MiniR50Simulator.MemoryAccess.Key
+            s3.sim.seed = seed
+            val steps = ArrayList<FlashReader.AccessStep>()
+            val st = FlashReadState(s3.profile.flashStart, s3.profile.flashStart + 254 - 1, 254)
+            assertEquals(FlashReadEnd.Complete, s3.reader.readWithAccess(s3.profile, st, { steps += it }) {}, "seed %04X".format(seed))
+            assertEquals(listOf(FlashReader.AccessStep.DevelopmentSession, FlashReader.AccessStep.SecurityAccess), steps)
+            assertEquals(0, s3.sim.wrongKeys, "key of the SGBD = key of ems2k-r50 for seed %04X".format(seed))
+            assertArrayEquals(img.copyOfRange(0, 254), st.data)
+        }
+
+        // a key refused: one try only, reported, not sent again
+        s2.sim.rejectKeys = true
+        val end = s2.reader.readWithAccess(s2.profile, range(), {}) {}
+        assertTrue(end is FlashReadEnd.Refused && end.keyRefused, end.toString())
+        assertEquals(1, s2.sim.wrongKeys, "a single key sent")
+        println("key refused: $end")
+    }
+
+    @Test
     fun `estimated time of a whole EMS2000 read`() {
         val s = FlashReader.estimateSeconds(0x80000, 254)
         println("estimate ${s / 60} min")
