@@ -85,7 +85,7 @@ enum class AppTab(@param:DrawableRes val icon: Int, @param:StringRes val label: 
  * plugged in, Bluetooth adapter) only start when a mode is opened ([AutoConnect]).
  *
  * Modes: Logging (dashboard, graphs, profiles, settings: the bottom bar, hidden while editing the
- * dashboard layout), Faults, Coding, EDIABAS jobs (Tool32), Programming (later). Tool32, the API
+ * dashboard layout), Faults, Coding, EDIABAS jobs (Tool32). Tool32, the API
  * documentation, My cars and the settings are secondary screens ([AppOverlay]) opened through
  * [LocalAppNavigator]. Without any car only the Profiles and Settings tabs are there
  * ([AppTab.needsCar]): a profile belongs to a car, so the car comes first.
@@ -197,7 +197,6 @@ fun AppRoot() {
                             onBack = { leaveMode() },
                         )
                         AppMode.Expert -> Tool32Screen(onBack = { leaveMode() })
-                        AppMode.Programming -> io.github.jonathangtd.bimmerdata.reprog.ReprogScreen(onBack = { leaveMode() })
                         AppMode.Logging -> holder.SaveableStateProvider(tab.name) {
                         when (tab) {
                             AppTab.Dashboard -> DashboardScreen(onEditingChange = { editing = it })

@@ -84,8 +84,6 @@
     <string name="home_coding_hint">Read, change and write the coding of the ECUs (NCS Expert data)</string>
     <string name="home_expert">EDIABAS jobs (expert)</string>
     <string name="home_expert_hint">Run any job of any ECU file (Tool32)</string>
-    <string name="home_programming">Reprog</string>
-    <string name="home_programming_hint">Read the flash of the DME / DDE (writing later)</string>
     <string name="home_no_car">No car yet</string>
     <string name="home_logging">Logging</string>
     <string name="home_logging_hint">Dashboard, graphs, recording, profiles</string>
