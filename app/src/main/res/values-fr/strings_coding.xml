@@ -66,4 +66,18 @@
     <string name="coding_change_ecu">Changer</string>
     <string name="coding_pick_ecu">Choisissez un calculateur ci-dessus.</string>
     <string name="coding_no_car">Pas de voiture : les sauvegardes sont rangées par voiture (ajoutez-en ou détectez-en une d\'abord).</string>
+    <string name="coding_menu_more">Plus</string>
+    <string name="coding_detect_again">Détecter à nouveau</string>
+    <string name="coding_force">Forcer un calculateur…</string>
+    <string name="coding_force_hint">Tous les calculateurs codables du châssis, détectés ou non : choisissez-en un que la détection n\'a pas trouvé. Son index de codage est revérifié avant la lecture.</string>
+    <string name="coding_detected">détecté</string>
+    <string name="coding_detecting">Détection %1$d / %2$d · %3$s</string>
+    <string name="coding_detect_hint">Chaque calculateur codable du châssis est interrogé sur son index de codage (lecture seule) ; ceux qui répondent sont gardés pour cette voiture.</string>
+    <string name="coding_detect_title">Calculateurs codables de la voiture : pas encore détectés</string>
+    <string name="coding_detect_connect">Connectez-vous à la voiture (contact mis) : la détection se lance aussitôt.</string>
+    <string name="coding_detect">Détecter</string>
+    <string name="coding_ecus_car">Calculateurs codables de la voiture (%1$d)</string>
+    <string name="coding_detect_none">Aucun calculateur codable n\'a répondu. Contact mis ? Utilisez Forcer un calculateur… pour un calculateur que la détection ne trouve pas.</string>
+    <string name="coding_forced">forcé</string>
+    <string name="coding_no_data_index">pas de données pour cet index : importez des SP-Daten plus récentes</string>
 </resources>

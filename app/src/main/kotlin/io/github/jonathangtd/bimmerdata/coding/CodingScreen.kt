@@ -83,6 +83,9 @@ class CodingActions(
     val onCancelImport: () -> Unit = {},
     val onChassis: (String) -> Unit = {},
     val onEcu: (String) -> Unit = {},
+    /** An ECU picked by hand among every codable ECU of the chassis. */
+    val onForce: (String) -> Unit = {},
+    val onDetect: () -> Unit = {},
     val onRead: () -> Unit = {},
     val onCancel: () -> Unit = {},
     val onEdit: (Int, ByteArray?) -> Unit = { _, _ -> },
@@ -117,7 +120,7 @@ fun CodingScreen(vm: CodingViewModel = viewModel(), initialSgbd: String? = null,
         state,
         CodingActions(
             onBack = onBack?.takeIf { !writing }, onImport = { pick.launch(null) }, onCancelImport = vm::cancelImport, onChassis = vm::selectChassis,
-            onEcu = vm::selectEcu, onRead = vm::read, onCancel = vm::cancel, onEdit = vm::setEdit, onClearEdits = vm::clearEdits,
+            onEcu = { vm.selectEcu(it) }, onForce = { vm.selectEcu(it, forced = true) }, onDetect = vm::detect, onRead = vm::read, onCancel = vm::cancel, onEdit = vm::setEdit, onClearEdits = vm::clearEdits,
             plan = vm::plan, restorePlan = vm::restorePlan, onWrite = vm::write, onCompare = vm::compare,
             onDeleteBackup = vm::deleteBackup, onDismissMessage = vm::dismissMessage,
         ),
@@ -138,6 +141,7 @@ fun CodingContent(state: CodingUiState, actions: CodingActions, initialFilter: S
     var confirm by remember { mutableStateOf<Pair<CodingPlan?, String?>?>(null) }
     var restoring by remember { mutableStateOf<CodingBackup?>(null) }
     var deleting by remember { mutableStateOf<CodingBackup?>(null) }
+    var forcing by remember { mutableStateOf(false) }
     val texts = CodingTexts(state)
 
     LazyColumn(
@@ -145,19 +149,21 @@ fun CodingContent(state: CodingUiState, actions: CodingActions, initialFilter: S
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = insets.calculateBottomPadding() + 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item(key = "header") { Header(state, actions) }
+        item(key = "header") { Header(state, actions, onForce = { forcing = true }) }
         state.message?.let { m -> item(key = "message") { Banner(m, Cockpit.Warning, actions.onDismissMessage) } }
-        item(key = "data") { DataCard(state, actions) }
+        if (state.loading || state.import != null || state.chassisNames.isEmpty()) item(key = "data") { DataCard(state, actions) }
         if (state.chassisNames.isEmpty()) return@LazyColumn
         if (state.chassis == null) {
             item(key = "nochassis") { Text(stringResource(R.string.coding_chassis_none, state.carSeries ?: "?"), color = Cockpit.Warning, fontSize = 14.sp) }
             return@LazyColumn
         }
         if (state.carId == null) item(key = "nocar") { Text(stringResource(R.string.coding_no_car), color = Cockpit.Muted, fontSize = 13.sp) }
-        item(key = "ecus") { EcuList(state, actions) }
+        item(key = "ecus") { EcuList(state, actions, onForce = { forcing = true }) }
         val row = state.selectedRow
         if (row == null) {
-            item(key = "pick") { Text(stringResource(R.string.coding_pick_ecu), color = Cockpit.Muted, fontSize = 14.sp) }
+            if (state.detection?.ecus?.isNotEmpty() == true && state.detecting == null) {
+                item(key = "pick") { Text(stringResource(R.string.coding_pick_ecu), color = Cockpit.Muted, fontSize = 14.sp) }
+            }
             return@LazyColumn
         }
         item(key = "actions") { EcuActions(state, actions, onWrite = { confirm = actions.plan().fold({ it to null }, { null to (it.message ?: it.javaClass.simpleName) }) }) }
@@ -278,6 +284,7 @@ fun CodingContent(state: CodingUiState, actions: CodingActions, initialFilter: S
             dismissButton = { TextButton(onClick = { restoring = null }) { Text(stringResource(R.string.coding_cancel)) } },
         )
     }
+    if (forcing) ForceDialog(state, actions, onDismiss = { forcing = false })
     deleting?.let { b ->
         AlertDialog(
             onDismissRequest = { deleting = null },
@@ -334,16 +341,79 @@ private fun diffs(m: CodingModule, a: Map<String, ByteArray>, b: Map<String, Byt
     }
 
 @Composable
-private fun Header(state: CodingUiState, actions: CodingActions) {
+private fun Header(state: CodingUiState, actions: CodingActions, onForce: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        actions.onBack?.let { RoundIconButton(R.drawable.ic_chevron_left, stringResource(R.string.veh_back), it) }
-        Spacer(Modifier.width(10.dp))
+        actions.onBack?.let {
+            RoundIconButton(R.drawable.ic_chevron_left, stringResource(R.string.veh_back), it)
+            Spacer(Modifier.width(10.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(stringResource(R.string.coding_title), color = Cockpit.Text, fontSize = 24.sp, fontFamily = BarlowCondensed, fontWeight = FontWeight.SemiBold)
-            Text(listOfNotNull(state.carLabel, state.carSeries, state.chassis?.let { "NCS $it" }).joinToString(" · "), color = Cockpit.Muted, fontSize = 13.sp, maxLines = 1)
+            Text(listOfNotNull(state.carLabel, state.chassis?.let { "NCS $it" }).joinToString(" · "), color = Cockpit.Muted, fontSize = 13.sp, maxLines = 1)
         }
         if (state.busy) CircularProgressIndicator(Modifier.size(24.dp), color = Cockpit.Accent, strokeWidth = 2.dp)
+        Box {
+            RoundIconButton(R.drawable.ic_more, stringResource(R.string.coding_menu_more), { menu = true }, modifier = Modifier.padding(start = 6.dp))
+            DropdownMenu(menu, { menu = false }, containerColor = Cockpit.Card) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.coding_detect_again)) },
+                    onClick = { menu = false; actions.onDetect() },
+                    enabled = state.connected && !state.busy && state.chassis != null && state.carId != null,
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.coding_force)) },
+                    onClick = { menu = false; onForce() },
+                    enabled = !state.busy && state.chassisNames.isNotEmpty(),
+                )
+                DropdownMenuItem(text = { Text(stringResource(R.string.coding_reimport)) }, onClick = { menu = false; actions.onImport() }, enabled = !state.busy)
+            }
+        }
     }
+}
+
+/** Every codable ECU of a chassis, to pick one by hand (an ECU the detection did not find). */
+@Composable
+private fun ForceDialog(state: CodingUiState, actions: CodingActions, onDismiss: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Cockpit.Card,
+        title = { Text(stringResource(R.string.coding_force)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.coding_force_hint), color = Cockpit.Muted, fontSize = 13.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.coding_chassis), color = Cockpit.Muted, fontSize = 13.sp)
+                    Spacer(Modifier.width(10.dp))
+                    Box {
+                        PillButton(state.chassis ?: "—", { menu = true }, icon = R.drawable.ic_chevron_down)
+                        DropdownMenu(menu, { menu = false }, containerColor = Cockpit.Card) {
+                            state.chassisNames.forEach { c -> DropdownMenuItem(text = { Text(c) }, onClick = { menu = false; actions.onChassis(c) }) }
+                        }
+                    }
+                }
+                state.ecus.forEach { r ->
+                    Surface(
+                        Modifier.fillMaxWidth().clickable(enabled = r.sgbd != null, role = Role.Button) { actions.onForce(r.ecu.dataName); onDismiss() },
+                        color = Color.Transparent, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, Cockpit.Border),
+                    ) {
+                        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                            Text("${r.ecu.family} · ${r.ecu.dataName}", color = if (r.sgbd != null) Cockpit.Text else Cockpit.Muted, fontSize = 14.sp)
+                            Text(
+                                listOfNotNull(
+                                    r.sgbd ?: stringResource(R.string.coding_sgbd_missing, r.ecu.sgbds.joinToString("/")),
+                                    state.detected(r.ecu.dataName)?.let { stringResource(R.string.coding_detected) },
+                                ).joinToString(" · "),
+                                color = if (r.sgbd == null) Cockpit.Warning else Cockpit.Muted, fontSize = 11.sp,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.coding_cancel)) } },
+    )
 }
 
 @Composable
@@ -401,22 +471,40 @@ private fun DataCard(state: CodingUiState, actions: CodingActions) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EcuList(state: CodingUiState, actions: CodingActions) {
+private fun EcuList(state: CodingUiState, actions: CodingActions, onForce: () -> Unit) {
+    val detecting = state.detecting
+    if (detecting != null) {
+        Card {
+            Text(stringResource(R.string.coding_detecting, detecting.done + 1, detecting.total, detecting.current), color = Cockpit.Text, fontSize = 15.sp)
+            Text(stringResource(R.string.coding_detect_hint), color = Cockpit.Muted, fontSize = 13.sp)
+            PillButton(stringResource(R.string.coding_cancel), actions.onCancel, bold = false)
+        }
+        return
+    }
+    if (state.detection == null && !state.forced) {
+        Card {
+            Text(stringResource(R.string.coding_detect_title), color = Cockpit.Text, fontSize = 16.sp)
+            Text(stringResource(if (state.connected) R.string.coding_detect_hint else R.string.coding_detect_connect), color = Cockpit.Muted, fontSize = 13.sp)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PillButton(stringResource(R.string.coding_detect), actions.onDetect, color = Cockpit.Accent, enabled = state.connected && !state.busy && state.carId != null)
+                PillButton(stringResource(R.string.coding_force), onForce, bold = false, enabled = !state.busy)
+            }
+        }
+        return
+    }
     // once an ECU is read, only it is shown (the list folds; "change" opens it again)
     var open by remember(state.selected, state.read != null) { mutableStateOf(state.read == null) }
+    val shown = state.shownEcus
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.coding_ecus).uppercase(Locale.ROOT), color = Cockpit.Muted, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.weight(1f))
-            if (!open) PillButton(stringResource(R.string.coding_change_ecu), { open = true }, bold = false, enabled = !state.busy)
+            Text(stringResource(R.string.coding_ecus_car, shown.size).uppercase(Locale.ROOT), color = Cockpit.Muted, fontSize = 12.sp, letterSpacing = 1.2.sp, modifier = Modifier.weight(1f))
+            if (!open && shown.size > 1) PillButton(stringResource(R.string.coding_change_ecu), { open = true }, bold = false, enabled = !state.busy)
         }
+        if (shown.isEmpty()) Text(stringResource(R.string.coding_detect_none), color = Cockpit.Warning, fontSize = 14.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            state.ecus.filter { open || it.ecu.dataName == state.selected }.forEach { r ->
+            shown.filter { open || it.ecu.dataName == state.selected }.forEach { r ->
                 val selected = r.ecu.dataName == state.selected
-                val color = when {
-                    selected -> Cockpit.Accent
-                    r.inCar -> Cockpit.Text
-                    else -> Cockpit.Muted
-                }
+                val d = state.detected(r.ecu.dataName)
                 Surface(
                     Modifier.clickable(enabled = !state.busy, role = Role.Button) { actions.onEcu(r.ecu.dataName) },
                     color = if (selected) Cockpit.Accent.copy(alpha = 0.14f) else Cockpit.Card,
@@ -425,16 +513,19 @@ private fun EcuList(state: CodingUiState, actions: CodingActions) {
                 ) {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                         Row(verticalAlignment = Alignment.Bottom) {
-                            Text(r.ecu.family, color = color, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                            if (r.ecu.dataName != r.ecu.family) {
-                                Spacer(Modifier.width(6.dp))
-                                Text(r.ecu.dataName, color = Cockpit.Muted, fontSize = 11.sp)
-                            }
+                            Text(r.ecu.family, color = if (selected) Cockpit.Accent else Cockpit.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.width(6.dp))
+                            Text(r.ecu.dataName, color = Cockpit.Muted, fontSize = 11.sp)
                         }
                         Text(
-                            listOfNotNull(r.sgbd ?: stringResource(R.string.coding_sgbd_missing, r.ecu.sgbds.joinToString("/")), if (r.inCar) stringResource(R.string.coding_in_car) else null).joinToString(" · "),
+                            listOfNotNull(
+                                r.sgbd ?: stringResource(R.string.coding_sgbd_missing, r.ecu.sgbds.joinToString("/")),
+                                d?.let { "C%02X".format(it.codingIndex) },
+                                if (d == null) stringResource(R.string.coding_forced) else null,
+                            ).joinToString(" · "),
                             color = if (r.sgbd == null) Cockpit.Warning else Cockpit.Muted, fontSize = 11.sp,
                         )
+                        if (d != null && !d.hasData) Text(stringResource(R.string.coding_no_data_index), color = Cockpit.Warning, fontSize = 11.sp)
                     }
                 }
             }
@@ -448,7 +539,7 @@ private fun EcuActions(state: CodingUiState, actions: CodingActions, onWrite: ()
     Card {
         val row = state.selectedRow ?: return@Card
         Text("${row.ecu.family} · ${row.ecu.dataName} · ${row.sgbd ?: row.ecu.sgbds.joinToString("/")}", color = Cockpit.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        state.identity?.codingIndex?.let { idx ->
+        state.identity?.codingIndex?.takeIf { state.module != null }?.let { idx ->
             Text(
                 stringResource(R.string.coding_identity, "%02X".format(idx), state.module?.fileName ?: "—", state.module?.order?.name ?: ""),
                 color = Cockpit.Muted, fontSize = 12.sp, fontFamily = FontFamily.Monospace,

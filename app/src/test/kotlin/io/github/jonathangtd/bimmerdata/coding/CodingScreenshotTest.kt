@@ -73,10 +73,15 @@ class CodingScreenshotTest {
             p.options.first { it !== now }.data
         }
         val rows = r50.ecus().map { CodingEcuRow(it, it.family in setOf("KMB", "EMS", "EWS"), it.sgbds.first()) }
+        val detection = CodingDetection(
+            "car", r50.name, 1_765_000_000_000,
+            rows.filter { it.ecu.family in setOf("KMB", "EMS", "EWS") }.map { DetectedCodingEcu(it.ecu.family, it.ecu.dataName, it.sgbd!!, it.ecu.indexes.last(), true) },
+        )
         return CodingUiState(
             loading = false, chassisNames = data.chassis.map { it.name }, carId = "car", carLabel = "Mini R50", carSeries = "R50",
             chassis = r50.name, ecus = rows, selected = kmb.dataName, identity = CodingIdentity(kmb.indexes.last(), emptyList()),
             module = module, read = read, keywords = words, translations = data.translations, edits = mapOf(bc to edit),
+            detection = detection, connected = true,
             backups = listOf(CodingBackup("car", "Mini R50", "R50", kmb.dataName, module.fileName, kmb.indexes.last(), kmb.sgbd, 1_765_000_000_000, BackupReason.Read, CodingBackup.hex(blocks))),
         ).also { check(module.blocks.any { it.kind == BlockKind.Coding }) }
     }
@@ -110,6 +115,17 @@ class CodingScreenshotTest {
 
     @Test
     fun writtenFailed() = capture("coding_written_failed.png") { CodingContent(written(false), CodingActions(onBack = {})) }
+
+    @Test
+    fun notDetected() = capture("coding_not_detected.png") { CodingContent(state().copy(detection = null, selected = null, read = null, module = null, edits = emptyMap()), CodingActions()) }
+
+    @Test
+    fun detecting() = capture("coding_detecting.png") {
+        CodingContent(state().copy(detection = null, selected = null, read = null, module = null, edits = emptyMap(), phase = CodingPhase.Detecting, detecting = CodingDetectUi(6, 24, "KMB")), CodingActions())
+    }
+
+    @Test
+    fun detectedList() = capture("coding_detected.png") { CodingContent(state().copy(read = null, module = null, edits = emptyMap()), CodingActions()) }
 
     @Test
     fun noData() = capture("coding_nodata.png") { CodingContent(CodingUiState(loading = false), CodingActions(onBack = {})) }

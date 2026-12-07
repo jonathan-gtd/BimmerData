@@ -79,6 +79,7 @@ enum class AppTab(@param:DrawableRes val icon: Int, @param:StringRes val label: 
     Graph(R.drawable.ic_graph, R.string.nav_graph, needsCar = true),
     Car(R.drawable.ic_profile, R.string.nav_profiles),
     Faults(R.drawable.ic_faults, R.string.nav_faults, needsCar = true),
+    Coding(R.drawable.ic_coding, R.string.nav_coding, needsCar = true),
     Settings(R.drawable.ic_settings, R.string.nav_settings),
 }
 
@@ -102,7 +103,7 @@ fun AppRoot() {
     val navigator = remember {
         AppNavigator(
             openTool32 = { sgbd -> tool32Sgbd = sgbd; overlay = AppOverlay.Tool32 },
-            openCoding = { sgbd -> codingSgbd = sgbd; overlay = AppOverlay.Coding },
+            openCoding = { sgbd -> codingSgbd = sgbd; overlay = null; tab = AppTab.Coding },
             openApiDocs = { overlay = AppOverlay.ApiDocs },
             openCar = { overlay = null; tab = AppTab.Car },
             openDashboard = { overlay = null; tab = AppTab.Dashboard },
@@ -147,7 +148,6 @@ fun AppRoot() {
                 when (overlay) {
                     AppOverlay.Tool32 -> Tool32Screen(initialSgbd = tool32Sgbd, onBack = { overlay = null })
                     AppOverlay.ApiDocs -> ApiDocsScreen(onBack = { overlay = null })
-                    AppOverlay.Coding -> io.github.jonathangtd.bimmerdata.coding.CodingScreen(initialSgbd = codingSgbd, onBack = { overlay = null })
                     // a car chosen: back to the Profiles tab when opened from it, else to the dashboard
                     AppOverlay.Events -> io.github.jonathangtd.bimmerdata.events.ui.EventsScreen(onBack = { overlay = null })
                     AppOverlay.Cars -> CarsScreen(onBack = { overlay = null }, onShown = { overlay = null; if (tab != AppTab.Car) tab = AppTab.Dashboard })
@@ -157,6 +157,7 @@ fun AppRoot() {
                             AppTab.Graph -> GraphScreen()
                             AppTab.Car -> CarTabScreen()
                             AppTab.Faults -> FaultsScreen()
+                            AppTab.Coding -> io.github.jonathangtd.bimmerdata.coding.CodingScreen(initialSgbd = codingSgbd)
                             AppTab.Settings -> SettingsScreen()
                         }
                     }

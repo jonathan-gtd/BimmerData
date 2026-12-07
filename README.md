@@ -87,7 +87,7 @@ through the Coding screen (below), one confirmed block at a time.
 
 ## Coding
 
-**Settings › Tools › Coding**, or **Coding** in the ⋮ menu of an ECU: the coding of the ECUs the
+The **Coding** tab (bottom bar), or **Coding** in the ⋮ menu of an ECU: the coding of the ECUs the
 way NCS Expert does it, shown like NcsDummy (every parameter by name, with its value). For the
 E-series and first MINI ECUs that NCS Expert codes with C_C_LESEN / C_C_AUFTRAG: DS2 (MINI R50
 instrument cluster and engine) and KWP2000 on BMW-FAST (E90: MSV70, FRM_70, KOMB87, coding data
@@ -97,8 +97,10 @@ sets `22` / `2E` $3000-$3EFF), checked in simulation with the real SGBDs.
    the `daten` folder of an SP-Daten chassis (e.g. `R50/daten`). Only the tables, the `*.Cxx`
    coding data and the keyword tables are copied. NcsDummy's `Translations.csv` put in that folder
    gives the English names. The coding jobs run on the EDIABAS ECU files (Tool32 import).
-2. The chassis follows the car's series (E90 → E89, R53 → R50); the codable ECUs of the chassis
-   are listed, those of the car first.
+2. The chassis follows the car's series (E90 → E89, R53 → R50). The car's codable ECUs are
+   **detected**: once connected, each codable ECU of the chassis is asked for its coding index
+   (read only); those that answer are listed and the first one is selected (saved per car,
+   **⋮ › Detect again**). **⋮ › Force an ECU…** picks any codable ECU of any chassis by hand.
 3. **Read coding**: C_CI_LESEN (or IDENT) gives the coding index, which picks the coding data file
    (`KMB_R50.C11`: index 0x11); every block is read and every parameter shown with its value.
    Each read is saved as a backup (per car and ECU, never deleted by the app).
