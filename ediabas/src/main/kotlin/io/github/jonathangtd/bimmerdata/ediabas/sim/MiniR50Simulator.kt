@@ -19,6 +19,7 @@ import io.github.jonathangtd.bimmerdata.ediabas.SerialPort
  *   0x3FE9 / 0x3FEB, 1/100 litre), `0B` status records ([statusRecords]), `08` / `09` coding
  *   block read / write ([codingBlocks]).
  * - EMS2K coding: `1A 88` / `3B 88` read and write the configuration bytes ([emsConfig]).
+ * - EMS2K memory: `23 a2 a1 a0 L` reads L bytes ([emsFlash] for the flash 0x70000-0xEFFFF).
  *
  * The record contents are made up (plausible values: coolant 90 °C, 25 + 15 litres...), not
  * taken from a car. Unknown requests get a negative answer, never silence.
@@ -41,6 +42,26 @@ class MiniR50Simulator {
 
     /** EMS2K configuration bytes (coding block 0x88: `1A 88` reads them, `3B 88` writes them). */
     var emsConfig: ByteArray = record(0x41, 0x10, 0x51)
+
+    /**
+     * EMS2K flash as `READ_MEMORY` (`23 a2 a1 a0 L`) reads it at 0x70000-0xEFFFF, in the order of
+     * the addresses (null: a made-up pattern, the low byte of the address).
+     */
+    @Volatile var emsFlash: ByteArray? = null
+
+    /** Tests: memory reads answer `7F 23 33` (security access denied). */
+    @Volatile var refuseMemoryRead: Boolean = false
+
+    /** Tests: the next N memory reads answer with a changed first byte (line glitches). */
+    @Volatile var corruptMemoryReads: Int = 0
+
+    /** Memory reads answered. */
+    @Volatile var memoryReads: Int = 0
+
+    private fun emsMemory(address: Int): Int {
+        val flash = emsFlash
+        return if (flash != null && address >= 0x70000 && address - 0x70000 < flash.size) flash[address - 0x70000].toInt() and 0xFF else address and 0xFF
+    }
 
     /** EMS2K fault memory: DTC (2 bytes) to status byte. */
     val faults: MutableMap<Int, Int> = linkedMapOf(0x0130 to 0xE0)
@@ -100,6 +121,26 @@ class MiniR50Simulator {
                 EmsConfigId -> byteArrayOf(0x5A, EmsConfigId.toByte()) + emsConfig
                 else -> null
             }
+            0x23 -> if (data.size >= 4) { // readMemoryByAddress: 24-bit address, length 1-254
+                val address = ((data[0].toInt() and 0xFF) shl 16) or ((data[1].toInt() and 0xFF) shl 8) or (data[2].toInt() and 0xFF)
+                val length = data[3].toInt() and 0xFF
+                when {
+                    refuseMemoryRead -> byteArrayOf(0x7F, 0x23, 0x33) // securityAccessDenied
+                    length == 0 -> null
+                    else -> {
+                        memoryReads++
+                        val bytes = ByteArray(length) { i -> emsMemory(address + i).toByte() }
+                        if (corruptMemoryReads > 0) {
+                            corruptMemoryReads--
+                            glitches++
+                            bytes[0] = (bytes[0].toInt() xor (glitches % 255 + 1)).toByte()
+                        }
+                        byteArrayOf(0x63) + bytes
+                    }
+                }
+            } else {
+                null
+            }
             0x3B -> if (data.size >= 2 && (data[0].toInt() and 0xFF) == EmsConfigId) {
                 emsConfig = data.copyOfRange(1, data.size)
                 byteArrayOf(0x7B, EmsConfigId.toByte())
@@ -131,6 +172,7 @@ class MiniR50Simulator {
                 byteArrayOf(0x54, 0x00, 0x00)
             }
             0x20, 0x3E -> byteArrayOf((service + 0x40).toByte())
+            0x10 -> data.firstOrNull()?.let { mode -> byteArrayOf(0x50, mode) } // startDiagnosticSession
             else -> null
         }
         val body = answer ?: byteArrayOf(0x7F, service.toByte(), 0x12) // subFunctionNotSupported

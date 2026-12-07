@@ -166,7 +166,7 @@ fun AppRoot() {
     val context = LocalContext.current
     LaunchedEffect(Unit) { AppServices.start(context) }
     // home screen: no communication with the car; a mode: the automatic connections may start
-    val inMode = mode != null && mode != AppMode.Programming
+    val inMode = mode != null
     LaunchedEffect(inMode) { if (inMode) AutoConnect.enterMode(context) else AutoConnect.leaveMode(context) }
     // No car: the tabs that show a car's profile or faults are hidden; the one shown goes to Profiles.
     val hasCar by remember { io.github.jonathangtd.bimmerdata.vehicle.VehicleRepository.get(context).state }
@@ -197,7 +197,7 @@ fun AppRoot() {
                             onBack = { leaveMode() },
                         )
                         AppMode.Expert -> Tool32Screen(onBack = { leaveMode() })
-                        AppMode.Programming -> HomeScreen(onMode = { mode = it }, onSettings = { overlay = AppOverlay.Settings }, onCars = { overlay = AppOverlay.Cars })
+                        AppMode.Programming -> io.github.jonathangtd.bimmerdata.reprog.ReprogScreen(onBack = { leaveMode() })
                         AppMode.Logging -> holder.SaveableStateProvider(tab.name) {
                         when (tab) {
                             AppTab.Dashboard -> DashboardScreen(onEditingChange = { editing = it })
