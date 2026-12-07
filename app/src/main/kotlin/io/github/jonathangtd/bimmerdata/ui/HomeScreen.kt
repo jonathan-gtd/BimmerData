@@ -51,7 +51,7 @@ enum class AppMode(@param:DrawableRes val icon: Int, @param:StringRes val title:
     Faults(R.drawable.ic_faults, R.string.home_faults, R.string.home_faults_hint),
     Coding(R.drawable.ic_coding, R.string.home_coding, R.string.home_coding_hint),
     Expert(R.drawable.ic_tool32, R.string.home_expert, R.string.home_expert_hint),
-    Programming(R.drawable.ic_upload, R.string.home_programming, R.string.home_programming_hint, available = false),
+    Programming(R.drawable.ic_upload, R.string.home_programming, R.string.home_programming_hint),
 }
 
 /**

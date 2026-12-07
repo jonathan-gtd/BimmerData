@@ -130,6 +130,29 @@ class CodingScreenshotTest {
     @Test
     fun home() = capture("home.png") { io.github.jonathangtd.bimmerdata.ui.HomeContent("Mini R50 · R50", cars = 2, onMode = {}, onSettings = {}, onCars = {}) }
 
+    private fun reprogState(reading: Boolean): io.github.jonathangtd.bimmerdata.reprog.ReprogUiState {
+        val p = io.github.jonathangtd.bimmerdata.live.reprog.MemoryReadProfile("ems2k", "Siemens EMS2000", "READ_MEMORY", "MEM_DATA", 254, 0x70000, 0xEFFFF, emptyList())
+        val rec = io.github.jonathangtd.bimmerdata.reprog.FlashReadRecord(
+            "car", "Mini R50", "ems2k", "Siemens EMS2000", 0x70000, 0xEFFFF, 1_765_000_000_000, 31 * 60_000L,
+            listOf("ID_BMW_NR" to "7545150"), "2026-12-07_0812_Mini_R50_EMS2K_7545150.bin", "2026-12-07_0812_Mini_R50_EMS2K_7545150_raw.bin", "modulo",
+            listOf(io.github.jonathangtd.bimmerdata.reprog.SumRecord("boot", 0x1A2B, 0x1A2B), io.github.jonathangtd.bimmerdata.reprog.SumRecord("program", 0x3C4D, 0x3C4D), io.github.jonathangtd.bimmerdata.reprog.SumRecord("calibration", 0x5E6F, 0x5E6F)), 3,
+        )
+        return io.github.jonathangtd.bimmerdata.reprog.ReprogUiState(
+            loading = false, carId = "car", carLabel = "Mini R50",
+            ecus = listOf(io.github.jonathangtd.bimmerdata.reprog.ReprogEcu("DME", "ems2k", p), io.github.jonathangtd.bimmerdata.reprog.ReprogEcu("EGS", "gsf21", null, "no memory read job known for gsf21")),
+            selected = "ems2k", connected = true, reading = reading,
+            progress = if (reading) io.github.jonathangtd.bimmerdata.live.reprog.FlashReadProgress(812, 2065, 2, 0x7C9A8) else null,
+            startedAtMs = System.currentTimeMillis() - 12 * 60_000L,
+            last = if (reading) null else rec, reads = listOf(rec),
+        )
+    }
+
+    @Test
+    fun reprog() = capture("reprog.png") { io.github.jonathangtd.bimmerdata.reprog.ReprogContent(reprogState(false), io.github.jonathangtd.bimmerdata.reprog.ReprogActions(onBack = {})) }
+
+    @Test
+    fun reprogReading() = capture("reprog_reading.png") { io.github.jonathangtd.bimmerdata.reprog.ReprogContent(reprogState(true), io.github.jonathangtd.bimmerdata.reprog.ReprogActions(onBack = {})) }
+
     @Test
     fun noData() = capture("coding_nodata.png") { CodingContent(CodingUiState(loading = false), CodingActions(onBack = {})) }
 }
