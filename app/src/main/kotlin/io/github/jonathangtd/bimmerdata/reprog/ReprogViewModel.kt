@@ -190,14 +190,25 @@ class ReprogViewModel(application: Application) : AndroidViewModel(application) 
     private fun finish(p: MemoryReadProfile, carId: String, carLabel: String, ident: List<Pair<String, String>>, data: ByteArray, startedAt: Long, retries: Int): FlashReadRecord {
         val now = System.currentTimeMillis()
         val check = if (p.isEms2000 && data.size == Ems2000Image.Size) Ems2000Image.check(data) else null
-        val main = check?.image ?: data
         val file = ReprogStore.fileName(now, carLabel, p.sgbd, ident)
-        val raw = if (check?.image != null && check.order != "raw") ReprogStore.fileName(now, carLabel, p.sgbd, ident, "_raw") else null
+        // EMS2000 without CRC table in either order: both orders are kept, none is chosen
+        val modulo = if (check != null && check.image == null) Ems2000Image.moduloOrder(data) else null
+        val main = check?.image ?: data
+        val second = when {
+            check?.image != null && check.order != "raw" -> data
+            modulo != null -> modulo
+            else -> null
+        }
+        val raw = when {
+            check?.image != null && check.order != "raw" -> ReprogStore.fileName(now, carLabel, p.sgbd, ident, "_raw")
+            modulo != null -> ReprogStore.fileName(now, carLabel, p.sgbd, ident, "_mod80000")
+            else -> null
+        }
         val record = FlashReadRecord(
             carId, carLabel, p.sgbd, p.ecu, p.flashStart, p.flashEnd, now, now - startedAt, ident, file, raw,
             check?.order, check?.sums?.map { SumRecord(it.name, it.computed, it.stored) }.orEmpty(), retries,
         )
-        return store.saveRead(record, main, if (raw != null) data else null)
+        return store.saveRead(record, main, second)
     }
 
     /** Copies a read to a document the user picked (ACTION_CREATE_DOCUMENT). */

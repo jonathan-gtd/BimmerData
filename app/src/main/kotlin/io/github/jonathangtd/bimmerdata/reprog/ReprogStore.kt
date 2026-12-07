@@ -13,6 +13,9 @@ import java.util.Locale
 @Serializable
 data class SumRecord(val name: String, val computed: Int, val stored: Int) {
     val ok: Boolean get() = computed >= 0 && computed == stored
+
+    /** Its header (start value, ranges) is not one of an EMS2000: not a wrong sum, a sum not computed. */
+    val unknownHeader: Boolean get() = computed < 0
 }
 
 /** What was read, kept next to the files (`<name>.json`). */
@@ -29,7 +32,7 @@ data class FlashReadRecord(
     val ident: List<Pair<String, String>>,
     /** Main file (the tools' order for an EMS2000, else the address order). */
     val file: String,
-    /** File in the order of the addresses, when it is another one. */
+    /** Second file: the address order (`_raw`) when the main one is in the tools' order, or the modulo order (`_mod80000`) when no order was found. */
     val rawFile: String? = null,
     /** EMS2000: "modulo" / "raw" (order found with the CRC table), null: not checked / not found. */
     val order: String? = null,

@@ -25,11 +25,12 @@
     <string name="reprog_order_modulo">Ordre des outils de reprogrammation (table CRC à 0x11232) : offset = adresse modulo 0x80000.</string>
     <string name="reprog_order_raw">Ordre des adresses (table CRC à 0x11232).</string>
     <string name="reprog_sum">somme %1$s %2$s (rangée %3$s)</string>
-    <string name="reprog_no_crc_table">Pas de table CRC trouvée : ce n\'est pas une image EMS2000 complète, les sommes ne sont pas contrôlées.</string>
+    <string name="reprog_no_crc_table">Pas de table CRC dans aucun des deux ordres : les deux sont gardés (ordre des adresses, et adresse modulo 0x80000), les sommes ne sont pas contrôlées.</string>
     <string name="reprog_export">Exporter…</string>
     <string name="reprog_history">Lectures sur le téléphone</string>
     <string name="reprog_delete_confirm">Supprimer cette lecture du téléphone ?</string>
     <string name="reprog_sum_boot">démarrage</string>
     <string name="reprog_sum_program">programme</string>
     <string name="reprog_sum_calibration">calibration</string>
+    <string name="reprog_sum_unknown">somme %1$s : en-tête non reconnu (non calculée)</string>
 </resources>
