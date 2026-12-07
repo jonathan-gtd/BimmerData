@@ -28,7 +28,6 @@ tasks.test {
     maxParallelForks = (Runtime.getRuntime().availableProcessors() / 4).coerceIn(1, 6)
     System.getenv("BIMMERDATA_ECU_DIR")?.let { environment("BIMMERDATA_ECU_DIR", it) }
     System.getenv("BIMMERDATA_NCS_DIR")?.let { environment("BIMMERDATA_NCS_DIR", it) }
-    System.getenv("BIMMERDATA_LONG_TESTS")?.let { environment("BIMMERDATA_LONG_TESTS", it) }
     System.getenv("BIMMERDATA_TRACE_DIR")?.let { environment("BIMMERDATA_TRACE_DIR", it) }
     // Optional end-to-end export test against a real Telegraf listener (deploy/telegraf/)
     System.getenv("BIMMERDATA_TELEGRAF_URL")?.let { environment("BIMMERDATA_TELEGRAF_URL", it) }

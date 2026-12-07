@@ -61,30 +61,11 @@ Then: **Settings › Tools › Tool32 › Import** to import your own `EDIABAS\E
 
 At each start the app shows the car (tap: My cars, to change it or add one) and asks what it is
 opened for: **Logging** (dashboard, graphs, recording, profiles, settings: the bottom bar),
-**Faults** (fault memory), **Coding**, **EDIABAS jobs** (expert: the mini Tool32 below) or
-**Reprog**. Back from a mode returns to it; the gear opens the settings.
+**Faults** (fault memory), **Coding** or **EDIABAS jobs** (expert: the mini Tool32 below). Back from a mode returns to it; the gear opens the settings.
 
 Nothing talks to the car on the home screen: going back to it disconnects (asked first when
 connected, with a word when a recording runs), and the automatic
 connections (cable plugged in, Bluetooth adapter at start) only start when a mode is opened.
-
-## Reprog
-
-Reading only for now: the flash of the car's DME / DDE, read with the ECU's own SGBD (job
-`READ_MEMORY`, flash range and block size taken from its documentation; first case: the MINI R50
-Siemens EMS2000, `EMS2K.prg`, 0x70000-0xEFFFF, 512 kB in about 30 minutes over the K+DCAN cable).
-
-- The live reading is paused during the read; each block is read twice and kept only when both
-  reads are the same; a read stopped (or cut) resumes where it stopped.
-- EMS2000: the image is put in the order of the reprogramming tools (found with the CRC table at
-  0x11232) and its three CRC-16/ARC sums (boot, program, calibration) are checked.
-- The files (`.bin`, the address-order `_raw.bin` when different, and a `.json` record with the
-  ECU's IDENT) stay in `Android/data/io.github.jonathangtd.bimmerdata/files/reprog/` (USB, adb),
-  **Export…** copies one anywhere. Nothing is ever written into the ECU.
-- If the ECU refuses to give its memory, the app opens the development session (0x86) and reads
-  again; still refused on an EMS2000: the security access SEED_KEY mode 7 (the SGBD computes the
-  key; one try only, a wrong key is never sent again), then reads again. The programming session
-  (0x85) is never opened.
 
 ## Hardware
 
